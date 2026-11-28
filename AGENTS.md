@@ -27,6 +27,7 @@ Dependencies are one `pyproject.toml` plus a committed `uv.lock`, with no requir
 All from the repo root:
 
 - `make run` starts `ZONE_CODE=TESTZ` with the built-in simulator (`EPICS_BACKEND=sim`) and `DEV=1`, on **port 8082**. It needs no IOC and no Node. Sign in as `test` / `test`.
+- `make run-tls` does the same over HTTPS on **8443**, with 8082 redirecting there and a self-signed certificate in `.tls/`. That is how the image serves.
 - `make run-zone ZONE_CODE=01` does the same for another zone.
 - `make test` runs the suite. Run it after every change.
 - `make components` lists the component registry with one line each.
@@ -66,11 +67,15 @@ All from the repo root:
   - `core/logbook.py`'s `LogBook` is a second root handler, attached in `before_serving` and detached in `after_serving`. With `LOG_DIR` set it also writes rotating JSON lines and reads them back on start.
   - `core/monitor.py`'s `collect()` builds the view model, and `monitor_panels.html` renders it for the first paint and for patches.
   - Its stream ticks on the heartbeat rather than on PV changes, and it must end on `shutting_down` like a screen's stream.
+- **HTTPS** (`core/tls.py`, `serve_config` in `core/server.py`): the image serves HTTPS on `TLS_PORT` (8443), because only over TLS does a browser speak HTTP/2. Over HTTP/1.1 it gets six connections per host:port, across all tabs, and every screen and every open detail view holds a stream. So a screen with five open views hangs the next click.
+  - `TLS_SELF_SIGNED=1` makes a certificate at `TLS_CERT` (key and certificate in one PEM) on start, and keeps it until it is about to expire or misses a name. The names are the hostname, its FQDN, localhost, the loopback addresses and `TLS_NAMES`.
+  - `PORT` (8082) stays open in plain HTTP. `install_https_redirect` answers it with a 307 to the same host on `TLS_PORT`, except `/health/…`, which a probe asks without trusting the certificate.
+  - `Settings.cookie_secure` puts `Secure` on the session cookie whenever TLS is on. A standalone camera gateway serves HTTPS on its own port with the same certificate (`serve_config(settings, port=…)`).
 - **Auth:** `core/auth.py` does an LDAP simple bind as `<user>@LDAP_UPN_DOMAIN` and issues an HMAC-signed session cookie. It adds a `test`/`test` account when `DEV=1`. `core/login.py` has the login form and the `before_request` gate on every route; `PUBLIC_PATHS` there is the whole exception list. `SESSION_SECRET` is required unless `DEV=1`. Auth events and every write are logged with the actor; the password and the cookie never are.
 
 ## Conventions worth knowing
 
-- The port is **8082**, not 8000 or 3000. Operators have it bookmarked. The standalone camera gateway is **8083**.
+- The port is **8082**, not 8000 or 3000. Operators have it bookmarked. With HTTPS on, as in the image, it only redirects to **8443**. The standalone camera gateway is **8083** (HTTPS when TLS is on).
 - Screens are YAML. YAML traps (`OFF` is a boolean) are covered in `zones/README.md`.
 - A component's `macros:` (`{P: L4-OPCPA-NL2}`) is expanded as `$(P)` in every string of that block, and not in nested blocks, by the zone loader before validation (`core/macros.py`). A laser's `P` also names its module registers (`$(P):<label>:<name>`), everything of its ModBox when `modbox: true` (section rows, readings, registers: `components/laser_panel/modbox.py`), and its NV write arm (`$(P):UseNVMemory`).
 - Templates are Jinja, under `core/templates/` and `components/**`. Static assets live in `core/static/`. Link them with `static()`, which adds a content hash to `.css` and `.js` URLs (`?v=…`). They're served with a 12-hour cache, so a hard-coded `/static/…` URL keeps serving the old file after a change. `datastar.js` is vendored and must match the `datastar-py` pin in `pyproject.toml`.

@@ -22,6 +22,8 @@ CLAUDE.md
 # misc
 .DS_Store
 *.pem
+# The self-signed certificate `make run-tls` makes
+/.tls/
 .vscode/settings.json
 
 # env files (can opt-in for committing if needed)

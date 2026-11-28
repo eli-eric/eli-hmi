@@ -94,10 +94,27 @@ class Settings:
     #: screen left open all night makes no request until its stream reconnects,
     #: and nobody wants operators signed out from under a running machine.
     session_hours: float = 720.0
-    #: `Secure` on the session cookie. Default off because stations are served
-    #: over plain HTTP inside the zone network today; set it the moment there
-    #: is TLS in front, or the cookie travels in clear on the first request.
+    #: `Secure` on the session cookie when TLS ends in front of this process
+    #: (a proxy), or the cookie travels in clear on the first request. Not
+    #: needed when the process serves HTTPS itself: see `cookie_secure`.
     session_cookie_secure: bool = False
+
+    #: HTTPS, which is also how a browser gets HTTP/2. Over HTTP/1.1 a browser
+    #: opens at most six connections to a station, and every screen and open
+    #: detail view holds one (`core.tls`). The certificate, PEM. Empty: plain
+    #: HTTP.
+    tls_cert: str = ""
+    #: Its private key. Empty: the key is in `tls_cert`'s file.
+    tls_key: str = ""
+    #: Make a self-signed certificate at `tls_cert` when there is none, or when
+    #: it is about to expire or no longer covers the station's names.
+    tls_self_signed: bool = False
+    #: Names a self-signed certificate covers besides the machine's own and
+    #: localhost: a DNS alias or an IP address operators type.
+    tls_names: tuple[str, ...] = ()
+    #: Where HTTPS listens. `port` then only redirects to it, so a bookmarked
+    #: `http://station:8082` still arrives. Set it to `port` for HTTPS alone.
+    tls_port: int = 8443
 
     #: How long an exclusive PV stays held after the last screen showing it
     #: closed in the holder's tab (`core.locks`). Long enough for a reload or a
@@ -106,13 +123,24 @@ class Settings:
     lock_grace_seconds: float = 60.0
 
     #: Who serves camera frames. `embedded`: this process. A URL such as
-    #: `http://station:8083`: a standalone gateway (`python -m cameras`), so
+    #: `https://station:8083`: a standalone gateway (`python -m cameras`), so
     #: a burst of camera traffic cannot slow a control write; pages connect
     #: there. `off`: no camera frames at all.
     camera_gateway: str = "embedded"
     #: Where the standalone camera gateway (`python -m cameras`) listens. The
     #: HMI keeps 8082; the gateway is the next port up.
     camera_port: int = 8083
+
+    @property
+    def tls(self) -> bool:
+        """Whether this process serves HTTPS."""
+        return bool(self.tls_cert)
+
+    @property
+    def cookie_secure(self) -> bool:
+        """`Secure` on the session cookie: whenever the browser reaches the
+        app over HTTPS, whoever ends the TLS."""
+        return self.session_cookie_secure or self.tls
 
     @property
     def cameras_embedded(self) -> bool:
@@ -136,6 +164,18 @@ class Settings:
         defaults = cls()
         seed_raw = os.getenv("SIM_SEED")
         palette = os.getenv("PALETTE", "").strip()
+        tls_cert = os.getenv("TLS_CERT", defaults.tls_cert).strip()
+        tls_key = os.getenv("TLS_KEY", defaults.tls_key).strip()
+        tls_self_signed = _env_bool("TLS_SELF_SIGNED", defaults.tls_self_signed)
+        if tls_self_signed and not tls_cert:
+            raise SettingsError(
+                "TLS_SELF_SIGNED=1 needs TLS_CERT: the file to keep the certificate in"
+            )
+        if tls_self_signed and tls_key:
+            raise SettingsError(
+                "TLS_KEY is not used with TLS_SELF_SIGNED=1: a self-signed key is "
+                "kept in TLS_CERT's file, beside its certificate"
+            )
         return cls(
             app_name=os.getenv("APP_NAME", defaults.app_name),
             host=os.getenv("HOST", defaults.host),
@@ -158,6 +198,13 @@ class Settings:
             session_cookie_secure=_env_bool(
                 "SESSION_COOKIE_SECURE", defaults.session_cookie_secure
             ),
+            tls_cert=tls_cert,
+            tls_key=tls_key,
+            tls_self_signed=tls_self_signed,
+            tls_names=tuple(
+                name.strip() for name in os.getenv("TLS_NAMES", "").split(",") if name.strip()
+            ),
+            tls_port=_env_int("TLS_PORT", defaults.tls_port),
             lock_grace_seconds=_env_float("LOCK_GRACE_SECONDS", defaults.lock_grace_seconds),
             camera_gateway=_camera_gateway(os.getenv("CAMERA_GATEWAY", defaults.camera_gateway)),
             camera_port=_env_int("CAMERA_PORT", defaults.camera_port),

@@ -112,6 +112,12 @@ ENV PYTHONUNBUFFERED=1 \
 # surfaces as a station that cannot reach Channel Access.
 RUN python -c "import aioca; print('EPICS bindings load')"
 
+# The station makes its own certificate on first start (`core.tls`) with the
+# `openssl` command, which `ca-certificates` brings into this image. Checked
+# here for the same reason: a missing command should fail a build, not a
+# station's first start.
+RUN openssl version
+
 # No ZONE_CODE: a station works out which zone it is from its hostname, so one
 # image serves every zone and nothing has to be set per deployment. Set it
 # explicitly for a container whose hostname is not the station's.
@@ -122,14 +128,30 @@ RUN python -c "import aioca; print('EPICS bindings load')"
 #
 # No SESSION_SECRET either, and the app refuses to start without one (unless
 # DEV=1) — a key baked into an image is a key every zone shares.
+#
+# HTTPS on 8443, and 8082, the port operators have bookmarked, redirects to it.
+# HTTPS is not optional here: only over it does a browser speak HTTP/2, and
+# over HTTP/1.1 it gives a station six connections. A screen with five open
+# detail views uses all six, and the page hangs (`core.tls`). The station
+# makes a self-signed certificate on its first start, for its hostname and
+# localhost. Mount a volume at /app/tls to keep it across container rebuilds:
+# every browser that accepted it, and every station that imported it, would
+# otherwise have to do so again. Add names operators type (an alias, an IP)
+# with TLS_NAMES. A certificate from a CA the stations already trust replaces
+# it: TLS_CERT/TLS_KEY pointing at it, and TLS_SELF_SIGNED=0.
 ENV EPICS_BACKEND=aioca \
     HOST=0.0.0.0 \
-    PORT=8082
+    PORT=8082 \
+    TLS_PORT=8443 \
+    TLS_CERT=/app/tls/hmi.pem \
+    TLS_SELF_SIGNED=1
 
-EXPOSE 8082
+EXPOSE 8082 8443
 
 # /health/ready reports 503 until the PV hub is up, so an orchestrator can tell
-# "starting" from "serving".
+# "starting" from "serving". Asked on the plain port, which answers health
+# checks itself rather than redirecting them, so the probe need not trust the
+# certificate.
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
     CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8082/health/ready').status == 200 else 1)"
 

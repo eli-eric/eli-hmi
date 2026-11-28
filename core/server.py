@@ -33,9 +33,11 @@ import signal
 import sys
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
-from quart import Quart, jsonify
+from quart import Quart, jsonify, redirect, request
 
 from core.auth import Authenticator, SessionCodec, config_from_env, log_startup, session_secret
 from core.clients import ClientRegistry
@@ -53,6 +55,7 @@ from core.page import (
 )
 from core.routes import build_blueprint
 from core.settings import Settings, SettingsError
+from core.tls import TlsError, ensure_self_signed, station_names
 from core.zones import Zone, ZoneError, load_zone, resolve_zone_code
 
 logger = logging.getLogger(__name__)
@@ -265,7 +268,7 @@ def create_app(settings: Settings | None = None) -> Quart:
             )
         log_startup(
             authenticator,
-            cookie_secure=settings.session_cookie_secure,
+            cookie_secure=settings.cookie_secure,
             hours=settings.session_hours,
         )
         logger.info(
@@ -295,6 +298,10 @@ def create_app(settings: Settings | None = None) -> Quart:
     app.register_blueprint(build_login_blueprint(home=app.hmi.home))
     app.register_blueprint(build_blueprint(pages, home=app.hmi.home))
     app.register_blueprint(build_monitor_blueprint())
+    if settings.tls and settings.tls_port != settings.port:
+        # Before the gate, so a bookmark goes straight to HTTPS rather than to
+        # a sign-in form served in clear.
+        install_https_redirect(app, settings.tls_port)
     # Registered after the blueprints but runs before every one of their views:
     # `before_request` hooks run in registration order, and nothing above is
     # reachable without passing this one.
@@ -342,6 +349,31 @@ def create_app(settings: Settings | None = None) -> Quart:
     return app
 
 
+def install_https_redirect(app: Quart, tls_port: int) -> None:
+    """Send what arrives over plain HTTP to the same address over HTTPS.
+
+    The plain port is the one operators have bookmarked, so it stays open
+    and answers every request with a redirect to `tls_port` on the host name
+    the browser used. The redirect is 307: it keeps a POST a POST, and unlike
+    a permanent one, browsers don't keep it after the station goes back to
+    plain HTTP. Health checks are answered here as well: a probe is given a
+    port and should not have to trust the certificate.
+    """
+
+    @app.before_request
+    async def to_https():
+        if request.scheme != "http" or request.path.startswith("/health/"):
+            return None
+        host = urlsplit(f"//{request.host}").hostname or "localhost"
+        if ":" in host:
+            host = f"[{host}]"
+        # The path as it arrived, still percent-encoded.
+        path = request.scope.get("raw_path", b"").decode("latin-1") or request.path
+        query = request.query_string.decode("latin-1")
+        location = f"https://{host}:{tls_port}{path}" + (f"?{query}" if query else "")
+        return redirect(location, 307)
+
+
 async def _sweep_locks(locks: LockTable, interval: float = 1.0) -> None:
     """Release, once a second, every lock whose tab has been gone longer than
     the grace period. The table tells every screen showing the PV."""
@@ -353,13 +385,48 @@ async def _sweep_locks(locks: LockTable, interval: float = 1.0) -> None:
             logger.exception("lock sweep failed")
 
 
-def serve_config(settings: Settings):
+def serve_config(settings: Settings, *, port: int | None = None):
     """Hypercorn's configuration, in one place so a test can serve the app the
-    way a station does."""
+    way a station does.
+
+    With TLS on (`settings.tls`), HTTPS listens on `tls_port`, and Hypercorn
+    offers HTTP/2 there by itself (ALPN), which is what the browser needs to
+    put every stream on one connection. `port` stays open in plain HTTP, and
+    the app redirects anything arriving there (`install_https_redirect`). A
+    self-signed certificate is made here if it is wanted and missing, so every
+    way of serving the app gets it.
+
+    `port` names the one port a process other than the HMI listens on (the
+    camera gateway): HTTPS there when TLS is on, and nothing to redirect.
+    """
     from hypercorn.config import Config
 
     config = Config()
-    config.bind = [f"{settings.host}:{settings.port}"]
+    if port is not None:
+        config.bind = [f"{settings.host}:{port}"]
+    elif settings.tls:
+        config.bind = [f"{settings.host}:{settings.tls_port}"]
+        if settings.tls_port != settings.port:
+            config.insecure_bind = [f"{settings.host}:{settings.port}"]
+    else:
+        config.bind = [f"{settings.host}:{settings.port}"]
+    if settings.tls:
+        if settings.tls_self_signed:
+            names = station_names(settings.tls_names)
+            if ensure_self_signed(Path(settings.tls_cert), names):
+                logger.warning(
+                    "made a self-signed certificate at %s for %s; browsers warn about it "
+                    "until it is trusted on the stations",
+                    settings.tls_cert,
+                    ", ".join(names),
+                )
+        if not Path(settings.tls_cert).is_file():
+            raise SettingsError(f"TLS_CERT={settings.tls_cert!r}: no such file")
+        if settings.tls_key and not Path(settings.tls_key).is_file():
+            raise SettingsError(f"TLS_KEY={settings.tls_key!r}: no such file")
+        config.certfile = settings.tls_cert
+        # Hypercorn serves TLS only with both. One file can hold both.
+        config.keyfile = settings.tls_key or settings.tls_cert
     config.loglevel = settings.log_level
     # An access line per request is noise on a station whose browser polls
     # nothing and holds one stream open, and the app already logs what matters
@@ -428,14 +495,17 @@ def main() -> int:
     try:
         settings = Settings.from_env()
         app = create_app(settings)
-    except (ZoneError, SettingsError, ValueError) as exc:
+        config = serve_config(settings)
+    except (ZoneError, SettingsError, TlsError, ValueError) as exc:
         # Startup logs the failure and exits rather than serving a broken
         # screen: the zone *is* the page here, so there is nothing sensible to
         # render without one. A missing SESSION_SECRET lands here too — better
         # a station that will not start than one nobody can stay signed in to.
+        # So does a certificate that is missing or could not be made: plain
+        # HTTP instead would quietly bring back the connection limit.
         print(f"Configuration error: {exc}", file=sys.stderr)
         return 2
-    asyncio.run(serve(app, serve_config(settings), shutdown_trigger=_shutdown_trigger(app)))
+    asyncio.run(serve(app, config, shutdown_trigger=_shutdown_trigger(app)))
     return 0
 
 

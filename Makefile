@@ -18,7 +18,7 @@ RUN_EPICS = $(UV) run --extra epics
 RUN_IOC = $(UV) run --extra epics --extra ioc
 
 .PHONY: install install-epics install-ioc lock upgrade \
-        run run-zone run-epics run-ioc ioc ioc-db ioc-verify \
+        run run-zone run-tls run-epics run-ioc ioc ioc-db ioc-verify \
         run-cameras run-with-gateway cambench camload \
         components snapshot test
 
@@ -51,6 +51,15 @@ run:
 
 # Another zone, e.g. `make run-zone ZONE_CODE=01`.
 run-zone: run
+
+# The same over HTTPS, the way the image serves it: HTTPS (and so HTTP/2) on
+# 8443, with 8082 redirecting there, and a self-signed certificate made in
+# .tls/ on the first run. The browser warns about the certificate once.
+TLS_PORT ?= 8443
+
+run-tls:
+	ZONE_CODE=$(ZONE_CODE) EPICS_BACKEND=sim DEV=1 PORT=$(PORT) TLS_PORT=$(TLS_PORT) \
+	TLS_CERT=.tls/hmi.pem TLS_SELF_SIGNED=1 $(RUN) python -m core
 
 # The camera gateway as its own process (cameras/server.py), on 8083, against
 # the simulator. Run `make run-with-gateway` in another shell for the HMI that
