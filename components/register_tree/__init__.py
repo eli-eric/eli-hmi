@@ -136,11 +136,14 @@ class RegisterTree(Component):
         self.nv_status = f"{self.key}-nv-status"
         if self.config.nv_write:
             self.writable(self.config.nv_write)
+            # Drawn only into a write panel (`/api/register`), so not sent
+            # when a stream opens; a change to the arm still redraws it.
             self.add(
                 "nv",
                 "nv_toggle",
                 [PvId(self.config.nv_write)],
                 self._nv_state,
+                on_demand=True,
             )
         for module_index, module in enumerate(self.config.modules):
             # One signal per module: a tree of hundreds is unreadable with

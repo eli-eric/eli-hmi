@@ -380,8 +380,11 @@ async def register_panel() -> DatastarResponse:
             # panel at a time. A hidden slot that kept its last panel kept a
             # copy of the live NV widget too, under the same id as the one
             # being shown — and a live update lands on the first element with
-            # that id, which could be the stale one nobody can see.
-            SSE.remove_elements(selector=".register-write > *"),
+            # that id, which could be the stale one nobody can see. Emptied
+            # rather than their contents removed: a removal that finds nothing,
+            # as on the first selection, is a warning in the browser, and
+            # there is always a slot — the one about to be filled.
+            SSE.patch_elements("", selector=".register-write", mode=ElementPatchMode.INNER),
             SSE.patch_elements(
                 str(markup),
                 selector=f"#{component.slot(pv)}",

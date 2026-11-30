@@ -1165,7 +1165,6 @@ class TestTheTreeArrivesAsItsModules:
         burst = next(event for event in events if "datastar-patch-elements" in event)
         assert 'id="NL2-registers-r0-0"' in burst, "the open module's readings are not sent"
         assert 'id="NL2-registers-r1-0"' not in burst, "a shut module's readings are sent"
-        assert 'id="NL2-registers-nv"' in burst, "the NV box is in no module, and is not sent"
 
     @staticmethod
     def head(view: str, label: str) -> str:
@@ -2519,12 +2518,50 @@ class TestTheNvControlIsOnlyWhereItApplies:
         setpoint of one module, then of the next, and the page held two
         copies of the live NV widget under one id — and a live update goes to
         the first element with that id, which was the stale, hidden one. Each
-        selection empties every slot before it fills its own."""
+        selection empties every slot before it fills its own.
+
+        By emptying the slots, not by removing what is in them: on the first
+        selection there is nothing to remove, and the browser warns that the
+        removal found no target. There is always a slot: the one being filled."""
         body = await self.select(client, "L4-OPCPA-NL2:PS1225:12:SetPoint")
-        clear = body.find("data: mode remove\ndata: selector .register-write > *")
-        fill = body.find("data: mode inner")
-        assert clear != -1, "the other slots keep their old panels"
+        events = body.split("\n\n")
+        clear = next(
+            (i for i, event in enumerate(events)
+             if "data: selector .register-write\n" in event + "\n"
+             and "data: mode inner" in event and "data: elements" not in event),
+            None,
+        )
+        fill = next(i for i, event in enumerate(events) if "register-write-inner" in event)
+        assert clear is not None, f"the other slots keep their old panels: {body}"
         assert clear < fill, "the slots are emptied after the new panel lands"
+        assert "data: mode remove" not in body, "it removes what may not be there"
+
+    async def test_a_stream_opens_without_the_box(self, client):
+        """Only the write panel draws it (`/api/register`), from the readings
+        the station has at that moment. The update a stream opens with
+        brings up to date what the page drew, and the page drew no box:
+        sent there with no NV panel open, it lands nowhere, and the browser
+        warns about it each time the stream opens."""
+        for selected in ("", "L4-OPCPA-NL2:PS1225:11:SetPoint"):
+            signals = {"tab": f"nv-{selected or 'none'}", "NL2_registers_selected": selected}
+            path = "/l4-opcpa/NL2/registers/stream?" + urlencode({"datastar": json.dumps(signals)})
+            events = await read_events(client, path, 2, headers=DATASTAR)
+            burst = next(event for event in events if "datastar-patch-elements" in event)
+            assert 'id="NL2-registers-nv"' not in burst, f"sent with {selected or 'nothing'} selected"
+
+    def test_a_change_to_the_arm_still_redraws_the_box(self):
+        """So a box in an open panel follows the device."""
+        from core.epics.types import PvId, PvSample
+        from core.jinja import create_environment
+        from core.page import build_pages
+        from core.components import PvReader
+        from core.zones import load_zone
+
+        view = build_pages(load_zone("TESTZ"), create_environment())["l4-opcpa/NL2/registers"]
+        nv = PvId("L4-OPCPA-NL2:UseNVMemory")
+        armed = PvReader({nv: PvSample(name=nv.name, ok=True, value=1, timestamp=1.0)}, True)
+        patch = view.render_patch(armed, [nv]) or ""
+        assert 'id="NL2-registers-nv"' in patch and "checked" in patch, patch
 
 
 class TestAFailedWriteIsPutRight:

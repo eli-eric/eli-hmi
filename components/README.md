@@ -57,7 +57,10 @@ all of them, which is how they register. There is no list to keep in step.
 are rendered once with the page and never patched, so an SSE update cannot land
 in the middle of an operator typing a setpoint or close a panel they just
 opened. `self.add(...)` declares the cell; the template puts the label and the
-cog around it.
+cog around it. A cell the page doesn't draw, because a request of its own draws
+it later (the register tree's NV box, which only a write panel holds), takes
+`on_demand=True`. The update a stream opens with then leaves it out, and a
+change to its PVs still redraws it.
 
 **2. Never decide colour.** Ask `core.render` for a `Readout` and emit the tone
 it gives you. The tone layer in `core/static/css/hmi.css` decides what a tone

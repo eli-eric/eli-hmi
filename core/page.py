@@ -473,9 +473,16 @@ class Page:
         the milliseconds between the page render and the stream connecting, and
         an operator should never be looking at a value that is one update behind
         with nothing to tell them so.
+
+        Only what the page drew: a widget drawn on demand is left out
+        (`Widget.on_demand`).
         """
         parts = [str(self.render_widget(self.link_banner, reader))]
-        parts.extend(str(self.render_widget(widget, reader)) for widget in self._widgets())
+        parts.extend(
+            str(self.render_widget(widget, reader))
+            for widget in self._widgets()
+            if not widget.on_demand
+        )
         return "\n".join(parts)
 
     def render_patch(self, reader: PvReader, dirty: Iterable[PvId]) -> str | None:
