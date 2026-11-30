@@ -47,9 +47,7 @@
   <button type="button" class="register-refresh" data-indicator="_busy"
           data-on:click="@post('{{ controls.write_url(register.process, value=1) }}')"
           aria-label="Refresh {{ register.label }}"
-          title="Read {{ register.label }} again"><svg xmlns="http://www.w3.org/2000/svg"
-       viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><path fill="currentColor"
-       d="M17.65 6.35A7.96 7.96 0 0 0 12 4a8 8 0 1 0 7.73 10h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg></button>
+          title="Read {{ register.label }} again"></button>
   {%- endif %}
 </span>
 {%- endset %}

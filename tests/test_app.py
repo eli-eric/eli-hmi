@@ -1467,6 +1467,18 @@ class TestEveryRegisterCanBeReadAgain:
         rows = view.count('class="register-cell"')
         assert rows and view.count('class="register-refresh"') == rows
 
+    async def test_its_icon_is_drawn_once_by_the_stylesheet(self, client):
+        """Not an icon in every row: a module has up to 80 of them, and the
+        copies were a fifth of its markup and of the elements a browser had
+        to set up before it could draw the rows."""
+        view = await opened(client, self.VIEW)
+        start = view.index('class="register-refresh"')
+        button = view[start : view.index("</button>", start)]
+        assert "<svg" not in button, f"the button carries its own icon: {button}"
+        css = (await client.get("/static/css/hmi.css")).text
+        rule = re.search(r"\.register-refresh::before\s*\{([^}]*)\}", css)
+        assert rule and "mask" in rule.group(1), "nothing draws the icon"
+
     async def test_processing_is_the_only_thing_it_can_write(self, client):
         """The endpoint takes 1 for a register's `.PROC` and nothing else:
         anything that can post there can post anything."""
