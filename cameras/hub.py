@@ -70,10 +70,11 @@ class Delivery:
     payload: bytes
 
 
-def choose_factor(spec: CameraSpec, px: int) -> int:
-    """The largest downscale whose image is still at least `px` wide."""
+def choose_factor(width: int, px: int) -> int:
+    """The largest downscale of a `width`-pixel frame whose image is still at
+    least `px` wide."""
     for factor in sorted(SCALES, reverse=True):
-        if spec.width // factor >= px:
+        if width // factor >= px:
             return factor
     return 1
 
@@ -327,11 +328,8 @@ class CameraHub:
     async def _serve(self, camera: _Camera, frame: Frame, loop: asyncio.AbstractEventLoop) -> None:
         spec = camera.spec
         now = loop.time()
-        #: (factor, lossless) -> viewers: one encode per distinct pair.
-        due: dict[tuple[int, bool], list[Viewer]] = {}
-        for viewer, want in list(camera.viewers.items()):
-            if viewer._is_due(spec.pv, want, now):
-                due.setdefault((choose_factor(spec, want.px), want.lossless), []).append(viewer)
+        due = [(viewer, want) for viewer, want in list(camera.viewers.items())
+               if viewer._is_due(spec.pv, want, now)]
         if not due:
             return
         if frame.encoded is not None:
@@ -348,12 +346,18 @@ class CameraHub:
                 camera=camera.index, seq=frame.seq, timestamp=frame.timestamp,
                 width=0, height=0, factor=0, status=status,
             )
-            for viewers in due.values():
-                for viewer in viewers:
-                    camera.offer(viewer, Delivery(pv=spec.pv, header=header, payload=b""), now)
+            for viewer, _ in due:
+                camera.offer(viewer, Delivery(pv=spec.pv, header=header, payload=b""), now)
             return
+        # Scaled from this frame's own width: a camera declared without a size
+        # can change it between two frames.
+        width = frame.pixels.shape[1]
+        #: (factor, lossless) -> viewers: one encode per distinct pair.
+        groups: dict[tuple[int, bool], list[Viewer]] = {}
+        for viewer, want in due:
+            groups.setdefault((choose_factor(width, want.px), want.lossless), []).append(viewer)
         stats = await loop.run_in_executor(self._executor, frame_stats, frame.pixels, spec)
-        for (factor, lossless), viewers in due.items():
+        for (factor, lossless), viewers in groups.items():
             started = time.perf_counter()
             if lossless:
                 work = functools.partial(encode_lossless, frame.pixels, factor=factor)
@@ -371,7 +375,7 @@ class CameraHub:
                 factor=factor,
                 status=Status.SATURATED if stats.saturated else Status.OK,
                 max_value=stats.max_value,
-                saturated=stats.saturated_permille(spec.pixels),
+                saturated=stats.saturated_permille(frame.pixels.size),
                 encoding=Encoding.LOSSLESS16 if lossless else Encoding.JPEG,
             )
             delivery = Delivery(pv=spec.pv, header=header, payload=tile.data)

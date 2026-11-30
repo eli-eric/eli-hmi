@@ -154,6 +154,8 @@ class Tile {
     //: Full scale: 2^bits - 1.
     this.max = Number(element.dataset.cameraMax) || 65535;
     this.canvas = element.querySelector('canvas');
+    this.view = element.querySelector('.camera-view');
+    this.aspect = '';
     this.chip = element.querySelector('[data-camera-status]');
     this.renderer = new Renderer(this.canvas);
     this.visible = false;
@@ -171,7 +173,15 @@ class Tile {
   receive(header, payload, look) {
     this.lastFrameAt = performance.now();
     showStatus(this.chip, look);
-    if (!this.paused && header.width && header.height) this.renderer.draw(header, payload);
+    if (!header.width || !header.height) return;
+    // The tile takes the frame's shape, not the screen's: a camera reporting
+    // its own size can change it (binning, a region of interest).
+    const aspect = `${header.width} / ${header.height}`;
+    if (aspect !== this.aspect) {
+      this.view.style.aspectRatio = aspect;
+      this.aspect = aspect;
+    }
+    if (!this.paused) this.renderer.draw(header, payload);
   }
 }
 

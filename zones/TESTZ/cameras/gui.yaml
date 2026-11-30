@@ -1,19 +1,26 @@
 # Cameras on the real TESTZ network.
 #
+# None of them declares a width or height: the gateway reads each frame's
+# size from the camera, so binning or a region of interest set on an IOC needs
+# no change here.
+#
 # C00-008 and C00-005 put a PNG file in their waveform rather than raw pixels
-# (`encoding: png`). 512x512 is what both sent on testz-debug20 (2026-11-26).
+# (`encoding: png`), and a PNG carries its own size. On 2026-11-30 both sent
+# 512x512 16-bit PNGs.
 #
 # C00-007, -009, -010 and -011 are areaDetector IOCs sending raw pixels from
-# their NDStdArrays plugin (`image1:ArrayData`, no `encoding`).
+# their NDStdArrays plugin (`image1:ArrayData`). The plugin's size records
+# (`image1:ArraySize0_RBV`, `ArraySize1_RBV`, `NDimensions_RBV`,
+# `ColorMode_RBV`, ...) say the size and layout of each array; colour is shown
+# as grey. On 2026-11-30, -009 and -010 sent 2009736 elements (1626x1236 by
+# the arithmetic), -011 sent 3145728, and -007 none at all: its IOC had
+# published no image since it started.
 #
-# TODO: `bits: 12` is still a placeholder on all six, and so is 1024x1024 on
-# the four raw ones. When a camera opens, the log names a PNG's size and depth
-# ("sends 512x512 8-bit PNGs"), and warns with the fix when the depth
-# contradicts `bits`. A raw camera of the wrong size logs "sent N elements,
-# expected 1024x1024=1048576"; its real size is
-# `caget C00-007:image1:ArraySize0_RBV C00-007:image1:ArraySize1_RBV`
-# (width, height). Set `filters: true` on a camera whose IOC runs EPICS
-# base >= 7.0.3.
+# TODO: `bits: 12` is still a placeholder on all six. A PNG camera logs its
+# depth when it opens ("sends 512x512 16-bit PNGs") and warns when that
+# contradicts `bits`. An areaDetector camera's sensor depth is its driver's
+# pixel format (`cam1:PixelFormat_RBV`, e.g. Mono12) where it has one. Set
+# `filters: true` on a camera whose IOC runs EPICS base >= 7.0.3.
 title: Cameras
 order: 10
 description: Live images from the TESTZ cameras.
@@ -23,37 +30,25 @@ components:
     label: C00-008
     pv: C00-008-CAM:IMG
     encoding: png
-    width: 512
-    height: 512
     bits: 12
   - component: camera
     label: C00-005
     pv: C00-005-CAM:IMG
     encoding: png
-    width: 512
-    height: 512
     bits: 12
   - component: camera
     label: C00-007
     pv: C00-007:image1:ArrayData
-    width: 1024
-    height: 1024
     bits: 12
   - component: camera
     label: C00-009
     pv: C00-009:image1:ArrayData
-    width: 1024
-    height: 1024
     bits: 12
   - component: camera
     label: C00-010
     pv: C00-010:image1:ArrayData
-    width: 1024
-    height: 1024
     bits: 12
   - component: camera
     label: C00-011
     pv: C00-011:image1:ArrayData
-    width: 1024
-    height: 1024
     bits: 12

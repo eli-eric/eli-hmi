@@ -41,7 +41,7 @@ def decode_frame(spec: CameraSpec, frame: Frame) -> Frame:
     except Exception as error:  # noqa: BLE001 - see the module docstring
         return _bad(frame, f"{spec.pv} sent a PNG that could not be decoded: {error}")
     height, width = pixels.shape
-    if (width, height) != (spec.width, spec.height):
+    if not spec.live_size and (width, height) != (spec.width, spec.height):
         return _bad(
             frame,
             f"{spec.pv} sent a {width}x{height} {depth}-bit PNG, expected "

@@ -10,6 +10,11 @@
       filters: true                 # IOC on EPICS base >= 7.0.3 (see below)
       encoding: png                 # the waveform holds a PNG file, not pixels
 
+`width` and `height` can be left out for a camera that says its own size: a
+PNG camera, or an areaDetector plugin's `…ArrayData`, whose size records the
+gateway reads beside it (`cameras/areadetector.py`). Each frame then has the
+size the camera sends, and binning or a region of interest needs no change here.
+
 Unlike every other component, the live part is not a widget. A frame is 2 MiB of
 pixels, ten times a second, so it never goes through the hub or the SSE stream:
 the page opens one WebSocket to the camera gateway (`cameras/`), says which
@@ -26,8 +31,9 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from cameras.areadetector import ARRAY_RECORD, plugin_prefix
 from cameras.spec import CameraSpec, SimBeam
 from core.components import Component, ComponentConfig, register
 
@@ -61,8 +67,14 @@ class SimConfig(BaseModel):
 class Config(ComponentConfig):
     label: str = Field(description="Shown above the image.")
     pv: str = Field(description="The waveform PV holding the image: width*height pixels, row-major.")
-    width: int = Field(gt=0, le=16384, description="Image width in pixels.")
-    height: int = Field(gt=0, le=16384, description="Image height in pixels.")
+    width: int | None = Field(
+        default=None,
+        gt=0,
+        le=16384,
+        description="Image width in pixels. Leave width and height out for an areaDetector "
+        "plugin's ArrayData or a PNG camera, and each frame's size is read from the camera.",
+    )
+    height: int | None = Field(default=None, gt=0, le=16384, description="Image height in pixels.")
     bits: int = Field(
         default=12,
         ge=1,
@@ -96,6 +108,18 @@ class Config(ComponentConfig):
         if value != "auto" and value[0] >= value[1]:
             raise ValueError(f"black level {value[0]} must be below white level {value[1]}")
         return value
+
+    @model_validator(mode="after")
+    def _size_known(self):
+        if (self.width is None) != (self.height is None):
+            raise ValueError("give both width and height, or leave both out")
+        if self.width is None and self.encoding == "raw" and plugin_prefix(self.pv) is None:
+            raise ValueError(
+                f"{self.pv} needs width and height: a raw waveform does not say how its "
+                f"pixels make rows. Leave them out only for an areaDetector plugin's "
+                f"{ARRAY_RECORD} (its size records say) or with `encoding: png`"
+            )
+        return self
 
 
 @register

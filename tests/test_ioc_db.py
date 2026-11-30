@@ -241,3 +241,50 @@ class TestSharedPvs:
             if "described differently" in line and ":ModBox:" in line
         ]
         assert not notes, notes
+
+
+class FakeBuilder:
+    """Just enough of pythonSoftIOC's `builder` for `run_ioc.camera_records`:
+    what each record would be, by full name."""
+
+    def __init__(self):
+        self.device = ""
+        self.records: dict[str, tuple[str, int]] = {}
+
+    def SetDeviceName(self, name: str) -> None:
+        self.device = name
+
+    def WaveformIn(self, name: str, length: int, datatype) -> object:
+        self.records[f"{self.device}:{name}"] = ("waveform", length)
+        return object()
+
+    def longIn(self, name: str, initial_value: int = 0, **fields) -> object:
+        self.records[f"{self.device}:{name}"] = ("longin", initial_value)
+        return object()
+
+
+def run_ioc_module():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("run_ioc", ROOT / "ioc" / "run_ioc.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class TestCameras:
+    """The local IOC serves each of the zone's cameras as a waveform fed by the
+    beam simulator (`ioc/run_ioc.py`)."""
+
+    def test_a_camera_reporting_its_own_size_comes_with_the_records_its_plugin_would_have(self):
+        builder = FakeBuilder()
+
+        run_ioc_module().camera_records("DEV", builder)
+
+        plugin = "DEV-CAM:SPEC:image1:"
+        assert builder.records[plugin + "ArrayData"] == ("waveform", 1024 * 768)
+        assert builder.records[plugin + "ArraySize0_RBV"] == ("longin", 1024)
+        assert builder.records[plugin + "ArraySize1_RBV"] == ("longin", 768)
+        assert builder.records[plugin + "ArraySize2_RBV"] == ("longin", 0)
+        assert builder.records[plugin + "NDimensions_RBV"] == ("longin", 2)
+        assert builder.records[plugin + "ColorMode_RBV"] == ("longin", 0)

@@ -181,8 +181,7 @@ class TestScale:
         [(1024, 1), (600, 1), (512, 2), (352, 2), (256, 4), (200, 4), (128, 8), (40, 8), (2000, 1)],
     )
     def test_a_tile_gets_the_smallest_image_at_least_as_wide_as_it_is_drawn(self, px, factor):
-        spec = CameraSpec(pv="Z:BIG:Image", width=1024, height=1024)
-        assert choose_factor(spec, px) == factor
+        assert choose_factor(1024, px) == factor
 
 
 class TestStatus:
@@ -643,3 +642,77 @@ class TestPngFormatLog:
 
         (record,) = camera_records(caplog, PNG_CAM.pv)
         assert "sent a 32x24 8-bit PNG, expected 64x48" in record.getMessage()
+
+
+# ---------------------------------------------------------------------------
+# Cameras declared without a size
+# ---------------------------------------------------------------------------
+
+LIVE = CameraSpec(pv="Z:CAM3:image1:ArrayData", rate=10)
+#: Every frame is due: no test waits out a viewer's frame interval.
+EVERY_FRAME = 1000
+
+
+@pytest.fixture
+async def live():
+    source = ManualSource()
+    hub = CameraHub({LIVE.pv: LIVE}, source)
+    await hub.start()
+    yield hub, source
+    await hub.stop()
+
+
+def frame_of(pixels: np.ndarray, seq: int) -> Frame:
+    return Frame(pixels=pixels.astype(np.uint16), seq=seq, timestamp=float(seq))
+
+
+class TestLiveSize:
+    """A camera declared without a size sends frames of whatever size its IOC
+    publishes, and the size can change from one frame to the next (binning,
+    a region of interest). Each frame is scaled and measured on its own."""
+
+    async def test_a_tile_is_scaled_from_the_size_of_each_frame(self, live):
+        hub, source = live
+        viewer = hub.viewer()
+        viewer.want({LIVE.pv: Want(px=32, fps=EVERY_FRAME)})
+
+        source.open_channels[LIVE.pv](frame_of(np.full((48, 64), 1000), seq=1))
+        (small,) = await asyncio.wait_for(viewer.next(), 2)
+        source.open_channels[LIVE.pv](frame_of(np.full((96, 128), 1000), seq=2))
+        (large,) = await asyncio.wait_for(viewer.next(), 2)
+
+        assert (small.header.factor, small.header.width, small.header.height) == (2, 32, 24)
+        assert (large.header.factor, large.header.width, large.header.height) == (4, 32, 24)
+
+    async def test_saturation_is_a_share_of_the_frame_it_is_in(self, live):
+        hub, source = live
+        viewer = hub.viewer()
+        viewer.want({LIVE.pv: Want(px=8, fps=EVERY_FRAME)})
+        pixels = np.full((10, 10), 500)
+        pixels[0, 0] = LIVE.max_value
+
+        source.open_channels[LIVE.pv](frame_of(pixels, seq=1))
+        (delivery,) = await asyncio.wait_for(viewer.next(), 2)
+
+        assert delivery.header.status == Status.SATURATED
+        assert delivery.header.saturated == 10  # one pixel in 100
+
+    async def test_a_png_camera_shows_whatever_size_its_png_is(self):
+        from cameras.encode import decode_lossless
+
+        spec = CameraSpec(pv="Z:PNG2:IMG", encoding="png", rate=10)
+        source = ManualSource()
+        hub = CameraHub({spec.pv: spec}, source)
+        await hub.start()
+        try:
+            viewer = hub.viewer()
+            viewer.want({spec.pv: Want(px=32, fps=EVERY_FRAME, lossless=True)})
+            pixels = np.arange(24 * 32, dtype=np.uint16).reshape(24, 32)
+
+            send(source, spec, png_bytes(pixels), seq=1)
+            (delivery,) = await asyncio.wait_for(viewer.next(), 2)
+        finally:
+            await hub.stop()
+
+        assert delivery.header.status == Status.OK
+        assert (decode_lossless(delivery.payload, 32, 24) == pixels).all()

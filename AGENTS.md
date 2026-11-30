@@ -57,6 +57,7 @@ All from the repo root:
   - A component declares `cameras()` (a `CameraSpec` each) beside `pv_specs()`. `Zone.cameras()` unions them by PV and refuses conflicting geometry.
   - `CameraHub` opens a source (aioca or the beam simulator) when a camera's first viewer arrives and closes it when the last one leaves. It encodes once per (camera, scale) on a thread pool, and delivers to per-viewer latest-wins slots.
   - With `filters: true` it monitors `PV.{"dec":{"n":k}}` so the IOC decimates (`cameras/channels.py`).
+  - A camera may leave out `width`/`height` when it says its own size: a PNG's header, or an areaDetector plugin's `…ArrayData`, whose `ArraySize*_RBV`/`NDimensions_RBV`/`ColorMode_RBV` the source monitors beside it (`cameras/areadetector.py`). Frames then change size freely: the hub scales and measures each one on its own, and `cameras.js` reshapes the tile.
   - Pages get `core/static/js/cameras.js`, the only script besides Datastar, and only on screens with a camera. It opens one WebSocket (`/api/cameras/ws`), sends the full `view` of what is on screen, and draws onto canvases.
   - The socket is gated by `install_socket_gate` in `core/login.py`: the session cookie plus a same-host `Origin`. Quart's `before_request` gate does not see WebSockets.
   - A browser hides why a handshake failed, so after a failed one `cameras.js` asks the HMI's `GET /api/session` and goes to the login form on a 401.

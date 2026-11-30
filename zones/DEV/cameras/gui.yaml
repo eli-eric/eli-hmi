@@ -66,3 +66,11 @@ components:
     rate: 5
     levels: [100, 3000]
     sim: { waist: 70, pointing: 8 }
+  - component: camera
+    label: Spectrometer (areaDetector)
+    pv: DEV-CAM:SPEC:image1:ArrayData
+    # No width or height: an areaDetector plugin's ArrayData comes with
+    # records saying the size of each array (image1:ArraySize0_RBV, ...), so
+    # binning or a region of interest set on the IOC needs no change here.
+    # The simulator draws it at 1024x768.
+    sim: { waist: 90 }

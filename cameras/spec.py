@@ -49,8 +49,10 @@ class CameraSpec:
 
     #: The waveform PV. Also the camera's identity everywhere.
     pv: str
-    width: int
-    height: int
+    #: The image's size in pixels, or `None` for both: the size is then read
+    #: from what the camera sends, frame by frame (`live_size`).
+    width: int | None = None
+    height: int | None = None
     #: Significant bits per pixel. Pixels arrive as 16-bit words; a 12-bit
     #: sensor saturates at 4095, and that is what "saturated" means here.
     bits: int = 12
@@ -67,17 +69,26 @@ class CameraSpec:
     sim: SimBeam = field(default_factory=SimBeam)
 
     @property
+    def live_size(self) -> bool:
+        """The image's size comes from the camera, not the screen: a PNG's
+        own header, or an areaDetector plugin's size records
+        (`cameras.areadetector`)."""
+        return self.width is None
+
+    @property
     def max_value(self) -> int:
         """The brightest value a pixel can report: saturation."""
         return (1 << self.bits) - 1
 
     @property
     def pixels(self) -> int:
+        """Pixels per frame. Only for a camera with a declared size."""
         return self.width * self.height
 
     @property
     def nbytes(self) -> int:
-        """Bytes per frame on the wire (16-bit words)."""
+        """Bytes per frame on the wire (16-bit words). Only for a camera with
+        a declared size."""
         return self.pixels * np.dtype(np.uint16).itemsize
 
     @property

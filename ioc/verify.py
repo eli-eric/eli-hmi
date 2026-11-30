@@ -145,6 +145,8 @@ async def _camera_checks(loaded, timeout: float) -> int:
     rate, and a fifth of that through the `dec` filter."""
     import aioca
 
+    from cameras.sim import sized
+
     cameras = list(loaded.cameras().values())
     print("\n5. cameras")
     if not cameras:
@@ -155,14 +157,16 @@ async def _camera_checks(loaded, timeout: float) -> int:
         [spec.pv for spec in cameras], format=aioca.FORMAT_TIME, throw=False, timeout=timeout
     )
     for spec, value in zip(cameras, values):
+        # A camera reporting its own size is served at the simulator's.
+        drawn = sized(spec)
         if not value.ok:
             failures += 1
             print(f"{FAIL} {spec.pv} did not connect — was the IOC started with --zone?")
-        elif len(value) != spec.pixels:
+        elif len(value) != drawn.pixels:
             failures += 1
-            print(f"{FAIL} {spec.pv} has {len(value)} elements, expected {spec.width}x{spec.height}")
+            print(f"{FAIL} {spec.pv} has {len(value)} elements, expected {drawn.width}x{drawn.height}")
         else:
-            print(f"{PASS} {spec.pv}: {spec.width}x{spec.height}, peak {int(max(value))}")
+            print(f"{PASS} {spec.pv}: {drawn.width}x{drawn.height}, peak {int(max(value))}")
 
     spec = cameras[0]
     window = 3.0
