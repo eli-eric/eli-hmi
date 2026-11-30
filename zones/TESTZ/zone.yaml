@@ -2,7 +2,7 @@
 # it. Development and CI use zones/DEV, not this.
 title: Test zone
 description: >
-  Real TESTZ network. Two cameras for now, to try the camera gateway against
+  Real TESTZ network. Six cameras for now, to try the camera gateway against
   real IOCs.
 hostnames:
   - "testz-debug20"
