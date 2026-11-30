@@ -51,13 +51,33 @@ async def render_all(out: Path) -> list[tuple[str, str]]:
         # tree is layout too, and it is laid out in its laser's column.
         for slug in stats.get("detail_views", []):
             response = await client.get(f"/{slug}")
-            fragment = (await response.get_data()).decode()
+            fragment = await open_first_module(client, (await response.get_data()).decode())
             slot = response.headers["datastar-selector"].removeprefix("#")
             empty = f'id="{slot}"></div>'
             screen = screens[slug.split("/", 1)[0]]
             assert empty in screen, f"no slot for {slug} on its screen"
             write(out, slug, screen.replace(empty, f'id="{slot}">{fragment}</div>', 1), slug, pages)
     return pages
+
+
+async def open_first_module(client, fragment: str) -> str:
+    """A register tree frozen with its first module open, as an operator sees
+    it after one click: its rows are fetched when it is opened (`/api/module`),
+    and a tree of headers alone has no rows to review. The rest stay shut, as
+    the view arrives."""
+    found = re.search(r'<div class="register-list" id="(?P<key>[^"]+)-m0"[^>]*>', fragment)
+    if found is None:
+        return fragment
+    response = await client.get(f"/api/module?component={found['key']}&module=0")
+    rows = (await response.get_data()).decode()
+    shown = found.group(0).replace(' style="display:none"', "")
+    head = fragment.rindex('<button type="button" class="module-head"', 0, found.start())
+    opened = (
+        fragment[:head]
+        + '<button type="button" aria-expanded="true"'
+        + fragment[head + len('<button type="button"') : found.start()]
+    )
+    return opened + shown + rows + fragment[found.end() :]
 
 
 def write(out: Path, slug: str, html: str, title: str, pages: list[tuple[str, str]]) -> None:

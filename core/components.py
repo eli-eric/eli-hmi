@@ -508,6 +508,17 @@ class Component:
         """
         return {}
 
+    def left_out(self, signals: Mapping[str, Any]) -> set[str]:
+        """The roles of this component's widgets that are not on the page,
+        given the signals the page opened its stream with — none, usually.
+
+        A register tree draws a module's rows only while it is open
+        (`register-tree`), so a stream sending the readings of a shut one
+        would patch elements that are not there. What is left out here is
+        neither streamed nor subscribed (`Page.showing`).
+        """
+        return set()
+
     async def warm(self) -> None:
         """Fetch anything this component needs before its first render.
 

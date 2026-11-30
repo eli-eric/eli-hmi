@@ -276,7 +276,11 @@ A widget is a **value cell, pill or list — never a row**. Labels, cog buttons,
 inputs and preset chips are rendered once and never patched, so a patch cannot
 land in the middle of an operator typing a setpoint or close a panel they just
 opened. Expandable regions are always rendered and shown/hidden client-side by a
-Datastar signal.
+Datastar signal, with one exception: a register tree's modules. A device has
+hundreds of registers, and setting up every row held a browser for a second
+before it drew the view. So the view arrives as its modules' headers, a module's
+rows are fetched when it is opened (`/api/module`), and the view's stream sends
+and subscribes only the open modules' readings (`Page.showing`).
 
 One widget per *screen* would repaint everything whenever any of forty PVs
 twitched; one per *PV* would mean hundreds of ids. A cell is the unit an

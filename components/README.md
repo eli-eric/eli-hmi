@@ -15,7 +15,7 @@ a screen can show.
 | `tally` | How many channels are in each state, expanding into the per-channel detail. |
 | `motor` | A motor: position, setpoint, jog presets, stop, limit switches. |
 | `valve` | A valve: state, Open and Close. The smallest one — copy it. |
-| `register-tree` | Every module of one device, and every register under it. Built by `laser-panel` twice: from its `modules:` for the Registers button, and from the fixed ModBox table (`laser_panel/modbox.py`, read-only) for the ModBox button. Either is shown in the laser's place. |
+| `register-tree` | Every module of one device, and every register under it. Built by `laser-panel` twice: from its `modules:` for the Registers button, and from the fixed ModBox table (`laser_panel/modbox.py`, read-only) for the ModBox button. Either is shown in the laser's place, as its modules' headers: a module's rows are fetched, and streamed, only while it is open. |
 | `camera` | A live image from a waveform PV. Its frames bypass widgets and SSE entirely: see [`../cameras/`](../cameras/README.md). |
 | `laser-panel` | One L4 OPCPA laser. The one bespoke component, and the escape hatch. |
 

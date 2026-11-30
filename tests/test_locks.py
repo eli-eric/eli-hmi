@@ -680,7 +680,10 @@ class TestOnTheScreen:
         from core.page import build_pages
 
         view = build_pages(zone, create_environment())["l4-opcpa/NL2/registers"]
-        body = unescape(view.render_view(PvReader({}, True)))
+        # The SET buttons are in a module's rows, drawn when it is opened.
+        [tree] = view.gui.components
+        template, extra = tree.module_rows(0)
+        body = unescape(view.render_part(tree, template, PvReader({}, True), **extra))
         key = view.locks.key("CMD_NL2_START_LASER")
         sets = re.findall(r'<button type="button" class="register-select"' + self.TAG, body)
         assert sets, "no register can be set"
