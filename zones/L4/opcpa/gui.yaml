@@ -374,6 +374,8 @@ anchors:
       pv: $(P):SetSystemStandby.BUSY
     - label: ModBox ON
       pv: $(P):ModBox:Start.BUSY
+    - label: ModBox OFF
+      pv: $(P):ModBox:Stop.BUSY
     - label: Send waveform
       pv: $(P):ModBox:SetWFByNameSeq.BUSY
     triggerDelay:
@@ -497,8 +499,7 @@ anchors:
       MODBOX_ON:
         pv: $(P):ModBox:Start
       MODBOX_OFF:
-        pv: $(P):ModBox:Awake
-        value: Sleep
+        pv: $(P):ModBox:Stop
       SET_DELAY: $(P):PS5059:22:SetTriggeringDelay
       DELAY_50_CLOSE: $(P):SetTrigDelayClose
       LOAD_WAVEFORM: $(P):ModBox:SetWaveformByName
@@ -576,6 +577,8 @@ components:
     pv: $(P):SetSystemStandby.BUSY
   - label: ModBox ON
     pv: $(P):ModBox:Start.BUSY
+  - label: ModBox OFF
+    pv: $(P):ModBox:Stop.BUSY
   - label: Send waveform
     pv: $(P):ModBox:SetWFByNameSeq.BUSY
   triggerDelay:
@@ -660,8 +663,7 @@ components:
     MODBOX_ON:
       pv: $(P):ModBox:Start
     MODBOX_OFF:
-      pv: $(P):ModBox:Awake
-      value: Sleep
+      pv: $(P):ModBox:Stop
     SET_DELAY: $(P):PS5059:22:SetTriggeringDelay
     DELAY_50_CLOSE: $(P):SetTrigDelayClose
     LOAD_WAVEFORM: $(P):ModBox:SetWaveformByName
