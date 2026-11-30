@@ -15,7 +15,7 @@ a screen can show.
 | `tally` | How many channels are in each state, expanding into the per-channel detail. |
 | `motor` | A motor: position, setpoint, jog presets, stop, limit switches. |
 | `valve` | A valve: state, Open and Close. The smallest one — copy it. |
-| `register-tree` | Every module of one device, and every register under it. Built by `laser-panel` twice: from its `modules:` for the Registers button, and from the fixed ModBox table (`laser_panel/modbox.py`, read-only) for the ModBox button. Either is shown in the laser's place. |
+| `register-tree` | Every module of one device, and every register under it. Built by `laser-panel` twice: from its `modules:` for the Registers button, and from the fixed ModBox table (`laser_panel/modbox.py`, read-only) for the ModBox button. Either is shown in the laser's place, as its modules' headers: a module's rows are fetched, and streamed, only while it is open. |
 | `camera` | A live image from a waveform PV. Its frames bypass widgets and SSE entirely: see [`../cameras/`](../cameras/README.md). |
 | `laser-panel` | One L4 OPCPA laser. The one bespoke component, and the escape hatch. |
 
@@ -57,7 +57,10 @@ all of them, which is how they register. There is no list to keep in step.
 are rendered once with the page and never patched, so an SSE update cannot land
 in the middle of an operator typing a setpoint or close a panel they just
 opened. `self.add(...)` declares the cell; the template puts the label and the
-cog around it.
+cog around it. A cell the page doesn't draw, because a request of its own draws
+it later (the register tree's NV box, which only a write panel holds), takes
+`on_demand=True`. The update a stream opens with then leaves it out, and a
+change to its PVs still redraws it.
 
 **2. Never decide colour.** Ask `core.render` for a `Readout` and emit the tone
 it gives you. The tone layer in `core/static/css/hmi.css` decides what a tone

@@ -27,6 +27,7 @@ Dependencies are one `pyproject.toml` plus a committed `uv.lock`, with no requir
 All from the repo root:
 
 - `make run` starts `ZONE_CODE=TESTZ` with the built-in simulator (`EPICS_BACKEND=sim`) and `DEV=1`, on **port 8082**. It needs no IOC and no Node. Sign in as `test` / `test`.
+- `make run-tls` does the same over HTTPS on **8443**, with 8082 redirecting there and a self-signed certificate in `.tls/`. That is how the image serves.
 - `make run-zone ZONE_CODE=01` does the same for another zone.
 - `make test` runs the suite. Run it after every change.
 - `make components` lists the component registry with one line each.
@@ -42,6 +43,10 @@ All from the repo root:
 - **Zone resolution** (`core/zones.py`): `ZONE_CODE`, or else the hostname matched against each `zone.yaml`'s `hostnames:` globs. A station that matches nothing refuses to start. One image serves every zone.
 - **How a value reaches the screen:** `core/epics/hub.py` holds one ref-counted monitor per (PV, datatype) and hands out invalidations. `core/page.py` maps PV → widgets and renders the whole screen or just the touched widgets. `core/routes.py` runs the SSE loop (`/<screen>/stream`), which collects a burst for `RENDER_INTERVAL` and pushes one `datastar-patch-elements` event. One renderer serves first paint and patches, so they are byte-identical.
 - **Widget granularity:** a widget is a value cell, pill or list, never a row. Labels, inputs and cog buttons are rendered once and never patched.
+- **Register modules on demand:** a register tree (a laser's Registers or ModBox view) arrives as its modules' headers. Every row up front cost a browser a second before it drew.
+  - Opening a module fetches its rows from `GET /api/module` (`components/register_tree/module.html`, drawn by `Page.render_part`). Once in place, the rows make the view reopen its stream (`hmi-view-change`). Shutting a module drops its rows and reopens the stream too.
+  - The stream route builds its page with `Page.showing(signals)`. It leaves out the components the workstation hides, and every widget a component names in `left_out(signals)`, so a shut module is neither streamed nor subscribed.
+  - A view reopens its stream by replacing its `.view-stream` element with a fresh copy (`core/templates/view.html`). Never do it with a second `@get` from one attribute: Datastar then loses that request's cancel-on-removal, and the stream outlives the view.
 - **Colour:** components own geometry and emit `data-tone-surface` / `data-tone`. `core/static/css/hmi.css` owns colour. `core/render/severity.py` is the only thing that decides which tone applies (transport loss > EPICS severity > component emphasis), so never hard-code a colour in a component.
 - **Writes:** every control posts to `POST /api/write` (`?pv=…&value=…` or `?pv=…&signal=…`). Command PVs and their effects are declared once in `pv_specs()` and drive both the simulator and the generated IOC.
 - **Exclusive write control:** everything a component writes is under control by default; one browser tab at a time may use it. Taken and released per unit (a device), registered per PV.
@@ -66,11 +71,15 @@ All from the repo root:
   - `core/logbook.py`'s `LogBook` is a second root handler, attached in `before_serving` and detached in `after_serving`. With `LOG_DIR` set it also writes rotating JSON lines and reads them back on start.
   - `core/monitor.py`'s `collect()` builds the view model, and `monitor_panels.html` renders it for the first paint and for patches.
   - Its stream ticks on the heartbeat rather than on PV changes, and it must end on `shutting_down` like a screen's stream.
+- **HTTPS** (`core/tls.py`, `serve_config` in `core/server.py`): the image serves HTTPS on `TLS_PORT` (8443), because only over TLS does a browser speak HTTP/2. Over HTTP/1.1 it gets six connections per host:port, across all tabs, and every screen and every open detail view holds a stream. So a screen with five open views hangs the next click.
+  - `TLS_SELF_SIGNED=1` makes a certificate at `TLS_CERT` (key and certificate in one PEM) on start, and keeps it until it is about to expire or misses a name. The names are the hostname, its FQDN, localhost, the loopback addresses and `TLS_NAMES`.
+  - `PORT` (8082) stays open in plain HTTP. `install_https_redirect` answers it with a 307 to the same host on `TLS_PORT`, except `/health/…`, which a probe asks without trusting the certificate.
+  - `Settings.cookie_secure` puts `Secure` on the session cookie whenever TLS is on. A standalone camera gateway serves HTTPS on its own port with the same certificate (`serve_config(settings, port=…)`).
 - **Auth:** `core/auth.py` does an LDAP simple bind as `<user>@LDAP_UPN_DOMAIN` and issues an HMAC-signed session cookie. It adds a `test`/`test` account when `DEV=1`. `core/login.py` has the login form and the `before_request` gate on every route; `PUBLIC_PATHS` there is the whole exception list. `SESSION_SECRET` is required unless `DEV=1`. Auth events and every write are logged with the actor; the password and the cookie never are.
 
 ## Conventions worth knowing
 
-- The port is **8082**, not 8000 or 3000. Operators have it bookmarked. The standalone camera gateway is **8083**.
+- The port is **8082**, not 8000 or 3000. Operators have it bookmarked. With HTTPS on, as in the image, it only redirects to **8443**. The standalone camera gateway is **8083** (HTTPS when TLS is on).
 - Screens are YAML. YAML traps (`OFF` is a boolean) are covered in `zones/README.md`.
 - A component's `macros:` (`{P: L4-OPCPA-NL2}`) is expanded as `$(P)` in every string of that block, and not in nested blocks, by the zone loader before validation (`core/macros.py`). A laser's `P` also names its module registers (`$(P):<label>:<name>`), everything of its ModBox when `modbox: true` (section rows, readings, registers: `components/laser_panel/modbox.py`), and its NV write arm (`$(P):UseNVMemory`).
 - Templates are Jinja, under `core/templates/` and `components/**`. Static assets live in `core/static/`. Link them with `static()`, which adds a content hash to `.css` and `.js` URLs (`?v=…`). They're served with a 12-hour cache, so a hard-coded `/static/…` URL keeps serving the old file after a change. `datastar.js` is vendored and must match the `datastar-py` pin in `pyproject.toml`.

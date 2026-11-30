@@ -6,6 +6,12 @@ Registers button asks for it, and holds its own stream — which is the point:
 the screen never carries hundreds of register rows, and they are streamed only
 while someone has the tree open. Back removes it, which closes the stream.
 
+It arrives as its modules' headers, every module shut. A browser sets up every
+element it is given before it draws, and a device's hundreds of rows held the
+view back for a second. Opening a module fetches its rows (`module_rows`,
+`/api/module`) and has the view reopen its stream, and the stream sends and
+subscribes only the readings of the modules that are open (`left_out`).
+
 Not written in YAML directly, though nothing stops it: `laser-panel` builds
 one from its own `modules:` block, because the modules belong to the laser and
 configuring them twice is how the two would come to disagree. It builds a
@@ -16,7 +22,7 @@ register arrives already named.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Mapping
 
 from pydantic import Field
 
@@ -130,11 +136,14 @@ class RegisterTree(Component):
         self.nv_status = f"{self.key}-nv-status"
         if self.config.nv_write:
             self.writable(self.config.nv_write)
+            # Drawn only into a write panel (`/api/register`), so not sent
+            # when a stream opens; a change to the arm still redraws it.
             self.add(
                 "nv",
                 "nv_toggle",
                 [PvId(self.config.nv_write)],
                 self._nv_state,
+                on_demand=True,
             )
         for module_index, module in enumerate(self.config.modules):
             # One signal per module: a tree of hundreds is unreadable with
@@ -314,6 +323,35 @@ class RegisterTree(Component):
         """
         return f"{self.key}-write-{slug(pv, '-')}"
 
+    def module_place(self, index: int) -> str:
+        """The element id of a module's list, which its rows are patched
+        into when it is opened."""
+        return f"{self.key}-m{index}"
+
+    def module_rows(self, index: int) -> tuple[str, dict[str, Any]] | None:
+        """What draws one module's rows: the template, and what it is given
+        beside the tree's own context. None for a module the tree lacks.
+
+        Separate from the tree's own template because the tree is drawn as
+        its modules' headers: a browser sets up every element it is given
+        before it draws anything, and a device's hundreds of rows cost it a
+        second. A module's rows are drawn when it is opened (`/api/module`).
+        """
+        modules = self.context()["modules"]
+        if not 0 <= index < len(modules):
+            return None
+        return "register_tree/module.html", {"module": modules[index]}
+
+    def left_out(self, signals: Mapping[str, Any]) -> set[str]:
+        """The readings of every module the page has not opened: their rows
+        are not on it."""
+        return {
+            f"r{module_index}_{register_index}"
+            for module_index, module in enumerate(self.config.modules)
+            if not signals.get(self._module_signals[module_index])
+            for register_index in range(len(module.registers))
+        }
+
     def register(self, pv: str) -> Any:
         """The register at this PV, or None. What the write panel is built
         from when one is selected."""
@@ -329,6 +367,8 @@ class RegisterTree(Component):
                 {
                     "label": module.label,
                     "signal": self._module_signals[module_index],
+                    "place": self.module_place(module_index),
+                    "rows_url": f"/api/module?component={self.key}&module={module_index}",
                     "registers": [
                         {
                             "label": item.label or item.name,

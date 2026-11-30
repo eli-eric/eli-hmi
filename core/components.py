@@ -180,6 +180,12 @@ class Widget:
     build: Callable[[PvReader], dict[str, Any]]
     #: Datastar expression for `data-show`, for a region the operator expands.
     show: str | None = None
+    #: Drawn by a request of its own, not with the page: the register tree's
+    #: NV box, which only a write panel holds. The update a stream opens with
+    #: brings up to date what the page drew, so it leaves this out — sent to a
+    #: page that has none, it would land nowhere and the browser would warn.
+    #: A change still redraws it, like any other widget.
+    on_demand: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -508,6 +514,17 @@ class Component:
         """
         return {}
 
+    def left_out(self, signals: Mapping[str, Any]) -> set[str]:
+        """The roles of this component's widgets that are not on the page,
+        given the signals the page opened its stream with — none, usually.
+
+        A register tree draws a module's rows only while it is open
+        (`register-tree`), so a stream sending the readings of a shut one
+        would patch elements that are not there. What is left out here is
+        neither streamed nor subscribed (`Page.showing`).
+        """
+        return set()
+
     async def warm(self) -> None:
         """Fetch anything this component needs before its first render.
 
@@ -527,9 +544,11 @@ class Component:
         build: Callable[[PvReader], dict[str, Any]],
         *,
         show: str | None = None,
+        on_demand: bool = False,
     ) -> Widget:
         """Declare a live element. `role` names it inside this component, and
-        the template reaches it as `w['<role>']`.
+        the template reaches it as `w['<role>']`. `on_demand` is for one the
+        page does not draw (`Widget.on_demand`).
         """
         if role in self.widgets:
             raise ValueError(f"{self.key}: widget role {role!r} declared twice")
@@ -540,6 +559,7 @@ class Component:
             pvs=tuple(pv if isinstance(pv, PvId) else PvId(pv) for pv in pvs),
             build=build,
             show=show,
+            on_demand=on_demand,
         )
         self.widgets[role] = widget
         return widget

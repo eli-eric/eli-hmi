@@ -34,7 +34,7 @@ CAMERA = "TESTZ-CAM:NL1-FF:Image"
 @contextmanager
 def serving(app, settings: Settings, port: int):
     """Any app on a real Hypercorn socket, for as long as the block runs."""
-    config = serve_config(settings)
+    config = serve_config(settings, port=port)
     config.bind = [f"127.0.0.1:{port}"]
     config.accesslog = None
     stop = threading.Event()
