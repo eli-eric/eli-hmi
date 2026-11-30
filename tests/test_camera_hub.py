@@ -649,7 +649,9 @@ class TestPngFormatLog:
 # ---------------------------------------------------------------------------
 
 LIVE = CameraSpec(pv="Z:CAM3:image1:ArrayData", rate=10)
-#: Every frame is due: no test waits out a viewer's frame interval.
+#: A viewer due a frame 0.85 ms after its last one. A test pushing a second
+#: frame still waits `EXACT_DUE` first: a fast machine serves the second
+#: frame inside 0.85 ms, it is not due, and the viewer waits forever.
 EVERY_FRAME = 1000
 
 
@@ -678,6 +680,7 @@ class TestLiveSize:
 
         source.open_channels[LIVE.pv](frame_of(np.full((48, 64), 1000), seq=1))
         (small,) = await asyncio.wait_for(viewer.next(), 2)
+        await asyncio.sleep(EXACT_DUE)
         source.open_channels[LIVE.pv](frame_of(np.full((96, 128), 1000), seq=2))
         (large,) = await asyncio.wait_for(viewer.next(), 2)
 
