@@ -22,11 +22,11 @@ from core.components import PvSpec
 from core.zones import load_zone
 
 ROOT = Path(__file__).resolve().parent.parent
-DB = ROOT / "ioc" / "db" / "testz.db"
-IOC_ZONE = "TESTZ-IOC"
+DB = ROOT / "ioc" / "db" / "dev.db"
+IOC_ZONE = "DEV-IOC"
 
 
-def generate(zone: str = "TESTZ", *args: str) -> subprocess.CompletedProcess:
+def generate(zone: str = "DEV", *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(
         [sys.executable, "ioc/generate.py", "--zone", zone, *args],
         cwd=ROOT,
@@ -199,7 +199,7 @@ class TestIocZone:
         assert load_zone(IOC_ZONE).hostnames == []
 
     def test_only_the_field_pvs_differ_from_the_source(self):
-        source = {pv.name for gui in load_zone("TESTZ").guis for pv in gui.all_pvs()}
+        source = {pv.name for gui in load_zone("DEV").guis for pv in gui.all_pvs()}
         served = {pv.name for gui in load_zone(IOC_ZONE).guis for pv in gui.all_pvs()}
         # A PV naming a record field cannot exist on a base-only IOC, so those
         # and only those are rewritten.
@@ -241,3 +241,50 @@ class TestSharedPvs:
             if "described differently" in line and ":ModBox:" in line
         ]
         assert not notes, notes
+
+
+class FakeBuilder:
+    """Just enough of pythonSoftIOC's `builder` for `run_ioc.camera_records`:
+    what each record would be, by full name."""
+
+    def __init__(self):
+        self.device = ""
+        self.records: dict[str, tuple[str, int]] = {}
+
+    def SetDeviceName(self, name: str) -> None:
+        self.device = name
+
+    def WaveformIn(self, name: str, length: int, datatype) -> object:
+        self.records[f"{self.device}:{name}"] = ("waveform", length)
+        return object()
+
+    def longIn(self, name: str, initial_value: int = 0, **fields) -> object:
+        self.records[f"{self.device}:{name}"] = ("longin", initial_value)
+        return object()
+
+
+def run_ioc_module():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("run_ioc", ROOT / "ioc" / "run_ioc.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class TestCameras:
+    """The local IOC serves each of the zone's cameras as a waveform fed by the
+    beam simulator (`ioc/run_ioc.py`)."""
+
+    def test_a_camera_reporting_its_own_size_comes_with_the_records_its_plugin_would_have(self):
+        builder = FakeBuilder()
+
+        run_ioc_module().camera_records("DEV", builder)
+
+        plugin = "DEV-CAM:SPEC:image1:"
+        assert builder.records[plugin + "ArrayData"] == ("waveform", 1024 * 768)
+        assert builder.records[plugin + "ArraySize0_RBV"] == ("longin", 1024)
+        assert builder.records[plugin + "ArraySize1_RBV"] == ("longin", 768)
+        assert builder.records[plugin + "ArraySize2_RBV"] == ("longin", 0)
+        assert builder.records[plugin + "NDimensions_RBV"] == ("longin", 2)
+        assert builder.records[plugin + "ColorMode_RBV"] == ("longin", 0)

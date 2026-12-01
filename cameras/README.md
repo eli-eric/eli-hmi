@@ -16,6 +16,17 @@ the `camera` component:
   filters: true                 # IOC on EPICS base >= 7.0.3 — see "Load" below
 ```
 
+`width` and `height` can be left out when the camera says its own size: an
+areaDetector plugin's `…ArrayData`, or a PNG camera (below). Each frame is then
+shaped by what the camera reports, so binning or a region of interest set on
+the IOC needs no change to the screen:
+
+```yaml
+- component: camera
+  label: C00-009
+  pv: C00-009:image1:ArrayData  # NDStdArrays plugin: size from image1:ArraySize0_RBV, …
+```
+
 Click a tile for the **focus view**: full resolution at the camera's full rate,
 and a **16-bit** switch that sends every pixel exactly. The page then applies its
 own levels and colour map, and shows the true value under the cursor.
@@ -46,6 +57,7 @@ IOC waveform ──CA──▶ FrameSource ──Frame──▶ CameraHub ──
 | `spec.py` | `CameraSpec`, what a camera is (from the component's YAML), and `Frame` |
 | `source.py` | The `FrameSource` interface the hub talks to |
 | `ca.py` | Frames over Channel Access, through aioca |
+| `areadetector.py` | An areaDetector plugin's size records, and its arrays shaped by them |
 | `sim.py` | The built-in simulator: a laser beam, not noise |
 | `channels.py` | Which CA name to monitor: the PV, or the PV with a `dec` filter |
 | `encode.py` | Downscale, levels, JPEG, statistics, lossless — pure numpy/Pillow |
@@ -169,12 +181,65 @@ make cambench / make camload # what it costs
 `docker compose up --build` runs the HMI and the gateway as two services from one
 image.
 
+**PNG waveforms.** Some camera IOCs put a PNG file in the waveform (a CHAR or
+UCHAR waveform, one byte per element) instead of raw pixels. `encoding: png`
+on the camera says so. The gateway keeps the bytes as they arrive and decodes
+them on the encode pool, and only for a frame a viewer is due, so a 2 fps tile
+on a 10 fps camera costs two decodes a second. A 16-bit grey PNG keeps every
+bit; 8-bit and colour PNGs arrive as grey. A PNG carries its own size, so a
+PNG camera needs no `width` and `height`. If they are given, a PNG of another
+size is a BAD FRAME, and the log says what size and depth it really is. Each
+time a camera opens, its first good frame is logged
+once with its size and depth (`camera …: sends 512x512 8-bit PNGs`). When the
+depth contradicts `bits` (an 8-bit PNG on a camera declared deeper, or a
+16-bit one on a camera declared 8-bit or less), that line is a warning naming
+the fix. The image is still shown, but saturation is flagged wrongly until
+`bits` is set.
+
+**areaDetector cameras without a declared size.** An NDStdArrays plugin
+publishes its image as a waveform, `$(P)$(R)ArrayData`, which carries only the
+pixels. Beside it the gateway monitors the same plugin's `ArraySize0_RBV`,
+`ArraySize1_RBV`, `ArraySize2_RBV`, `NDimensions_RBV` and `ColorMode_RBV`,
+and shapes each array by what they last said (`cameras/areadetector.py`).
+RGB1, RGB2 and RGB3 arrays are shown as grey, the same grey a colour PNG gets;
+a Bayer mosaic is shown as it is.
+- The array and its size records are separate monitors, so after a size change
+  the first new array can arrive before the records saying so. It waits for
+  them and is then shown, never as a bad frame.
+- An array that the records still don't describe when the next array arrives
+  (a waveform whose NELM is smaller than the image, say) is a BAD FRAME
+  naming both sizes.
+- An empty waveform says the IOC has published no image since it started, and
+  names the plugin's `EnableCallbacks`.
+- The log says what size the camera sends when it opens and each time that
+  changes (`camera …: sends 1626x1236 images`).
+- The tile on the page takes each frame's shape, and holds 4:3 until the first
+  one arrives.
+- Under `make run` the simulator draws such a camera at 1024 × 768, and the
+  local IOC serves it with the size records a plugin would have.
+- With `EPICS_CA_AUTO_ARRAY_BYTES=NO` its frame size cannot be checked at
+  start-up.
+
+**Bad frames in the log.** A camera sending unusable frames sends them at its
+frame rate, so they are not logged one by one (`cameras/badframes.py`). Per
+camera: the first bad frame of a run is logged with its reason, a camera that
+stays bad gets one summary a minute (how many, and the latest reason), and the
+first good frame after a run is logged once. A frame that fails to encode is
+logged the same way, with one traceback rather than one a frame.
+
 **Security.** The socket requires the same signed session cookie as every
 screen. That check is a `before_websocket` hook (`core/login.py`), because
 Quart's `before_request` gate never sees a WebSocket. The browser's `Origin`
 must name this host (any port), so a page elsewhere cannot open the socket with
 an operator's cookie. A page names cameras, never PVs: the gateway serves only
-the zone's cameras.
+the zone's cameras. A refused handshake is a plain 401, which a browser never
+shows the page's script. So after a failed one, `cameras.js` asks the HMI's
+`GET /api/session`. A 401 there sends the tab to the login form, the way the
+live stream does; anything else (the gateway or the HMI is just down) keeps it
+retrying. A tab left open across a sign-out therefore stops retrying every
+15 s. The question goes to the HMI, never the gateway: a gateway with the
+wrong `SESSION_SECRET` would otherwise bounce the tab between the screen and
+the form.
 
 **Diagnostics.** `/monitor` has a Cameras panel: every camera, open or idle,
 with its channel, viewers, frames in per second, encode time, bytes out and drops.

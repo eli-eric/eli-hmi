@@ -240,7 +240,7 @@ class TestServing:
         here."""
         port = free_port()
         settings = Settings(
-            zone_code="TESTZ", epics_backend="sim", log_level="WARNING",
+            zone_code="DEV", epics_backend="sim", log_level="WARNING",
             session_secret="test-only-secret", camera_port=port,
             tls_cert=str(station["cert"]), tls_self_signed=True,
         )

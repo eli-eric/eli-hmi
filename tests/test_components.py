@@ -622,11 +622,47 @@ class TestCamera:
         assert spec.filters is True
         assert spec.label == "NL1 near field"
 
-    def test_renders_a_canvas_tagged_with_its_camera(self):
-        component = build("camera", **self.BLOCK)
-        html = create_environment().get_template(component.template).render(
+    @pytest.mark.parametrize(
+        "block",
+        [
+            pytest.param({"pv": "C00-009:image1:ArrayData"}, id="areaDetector plugin"),
+            pytest.param({"pv": "C00-008-CAM:IMG", "encoding": "png"}, id="PNG"),
+        ],
+    )
+    def test_may_leave_its_size_to_the_camera(self, block):
+        """An areaDetector plugin reports the size of each array it publishes,
+        and a PNG carries its own: the screen need not know either."""
+        (spec,) = build("camera", label="C", **block).cameras()
+
+        assert spec.live_size
+        assert (spec.width, spec.height) == (None, None)
+
+    def test_a_plain_raw_waveform_without_a_size_is_refused_at_load(self):
+        """Nothing else says how its pixels make rows, so it could never be shown."""
+        with pytest.raises(ValueError, match="width and height"):
+            build("camera", label="C", pv="L4:CAM1:Image")
+
+    def test_half_a_size_is_refused(self):
+        with pytest.raises(ValueError, match="both"):
+            build("camera", label="C", pv="C00-009:image1:ArrayData", width=1024)
+
+    @staticmethod
+    def render(component) -> str:
+        return create_environment().get_template(component.template).render(
             c=component.config, w={}, s={}, comp=component, children=[], **component.context()
         )
+
+    def test_a_camera_reporting_its_own_size_has_a_shape_before_its_first_frame(self):
+        """The page reshapes the tile to each frame (`cameras.js`); until the
+        first one arrives it holds a common sensor's 4:3."""
+        html = self.render(build("camera", label="C", pv="C00-009:image1:ArrayData"))
+
+        assert "None" not in html
+        assert "aspect-ratio: 4 / 3" in html
+
+    def test_renders_a_canvas_tagged_with_its_camera(self):
+        component = build("camera", **self.BLOCK)
+        html = self.render(component)
         assert '<canvas' in html
         assert 'data-camera="L4:CAM1:Image"' in html
         assert "NL1 near field" in html

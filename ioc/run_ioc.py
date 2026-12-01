@@ -15,13 +15,14 @@ The records do the simulating; there is no Python in the loop — except for
 cameras. A camera image is a waveform no database record can invent, so with
 `--zone` each of the zone's cameras gets a waveform record (USHORT, width x
 height elements) fed at the camera's rate by the same beam simulator the HMI
-uses without an IOC (`cameras/sim.py`). The stock `softIoc` in the Dockerfile
+uses without an IOC (`cameras/sim.py`). An areaDetector camera declared
+without a size also gets its plugin's size records. The stock `softIoc` in the Dockerfile
 has no Python and therefore serves no cameras.
 
 Then point the HMI at the generated zone (the one whose field PVs were rewritten
 to names a base-only IOC can serve):
 
-    ZONE_CODE=TESTZ-IOC EPICS_BACKEND=aioca python -m core
+    ZONE_CODE=DEV-IOC EPICS_BACKEND=aioca python -m core
 
 `--list` prints every PV the IOC will serve, which is the quickest way to check
 a config change reached the database.
@@ -40,7 +41,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 #: The development zone's database. `--db` picks another; `make ioc
 #: ZONE_CODE=01` passes the right one.
-DEFAULT_DB = HERE / "db" / "testz.db"
+DEFAULT_DB = HERE / "db" / "dev.db"
 
 
 def record_names(db: Path) -> list[str]:
@@ -53,17 +54,36 @@ def camera_records(zone_code: str, builder) -> list[tuple[object, object]]:
     Returns `(spec, record)` pairs for `feed_camera`. The record is named
     after the camera's PV exactly: the builder joins a device name and a
     record name with `:`, so the PV is split at its last colon.
+
+    A camera that reports its own size is drawn at the simulator's size, and
+    an areaDetector one also gets its plugin's size records saying so, so the
+    HMI against this IOC reads the size the way it does on a station.
     """
     import numpy as np
 
+    from cameras.areadetector import plugin_prefix
+    from cameras.sim import sized
     from core.zones import load_zone
 
     pairs = []
     for spec in load_zone(zone_code).cameras().values():
+        drawn = sized(spec)
         device, _, name = spec.pv.rpartition(":")
         builder.SetDeviceName(device)
-        record = builder.WaveformIn(name, length=spec.pixels, datatype=np.uint16)
+        record = builder.WaveformIn(name, length=drawn.pixels, datatype=np.uint16)
         pairs.append((spec, record))
+        prefix = plugin_prefix(spec.pv)
+        if spec.live_size and spec.encoding == "raw" and prefix is not None:
+            for record_name, value in (
+                ("ArraySize0_RBV", drawn.width),
+                ("ArraySize1_RBV", drawn.height),
+                ("ArraySize2_RBV", 0),
+                ("NDimensions_RBV", 2),
+                ("ColorMode_RBV", 0),
+            ):
+                device, _, name = (prefix + record_name).rpartition(":")
+                builder.SetDeviceName(device)
+                builder.longIn(name, initial_value=value)
     return pairs
 
 
