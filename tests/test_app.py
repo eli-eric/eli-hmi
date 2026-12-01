@@ -180,6 +180,26 @@ async def read_events(
     return events
 
 
+async def _text(response) -> str:
+    """A response's body from either client: httpx against a real server, or
+    Quart's own test client."""
+    if hasattr(response, "get_data"):
+        return (await response.get_data()).decode()
+    return response.text
+
+
+async def opened(client, view: str) -> str:
+    """A register view the way a browser holds it once every module in it is
+    open: the view as it arrives, with each module's rows in its list."""
+    page = await _text(await client.get(view))
+    lists = re.finditer(r'<div class="register-list" id="(?P<key>[^"]+)-m(?P<index>\d+)"[^>]*>', page)
+    for found in reversed(list(lists)):
+        query = urlencode({"component": found["key"], "module": found["index"]})
+        rows = await _text(await client.get(f"/api/module?{query}"))
+        page = page[: found.end()] + rows + page[found.end() :]
+    return page
+
+
 class TestPage:
     async def test_every_screen_in_the_zone_is_served(self, client):
         """The routes come from the zone's folders, so the menu cannot disagree
@@ -1091,11 +1111,123 @@ class TestTheRegisterTree:
     """
 
     async def test_a_laser_has_a_register_view(self, client):
-        answer = await client.get("/l4-opcpa/NL2/registers")
-        assert answer.status_code == 200
-        view = answer.text
+        view = await opened(client, "/l4-opcpa/NL2/registers")
         assert "PS1225:11" in view, "the module is not in the tree"
         assert "Outlet temp" in view, "its registers are not"
+
+
+class TestTheTreeArrivesAsItsModules:
+    """A device has hundreds of registers, and most of its modules are never
+    opened. Setting up every row cost a browser a second before it could
+    draw anything, so the view arrives as its modules' headers, and a
+    module's rows come when it is opened."""
+
+    VIEW = "/l4-opcpa/NL2/registers"
+
+    async def test_it_arrives_with_every_module_and_none_of_their_rows(self, client):
+        view = (await client.get(self.VIEW)).text
+        labels = re.findall(r'<span class="module-label">(.*?)</span>', view)
+        assert "PS1225:11" in labels, "a module is missing from the tree"
+        assert 'class="register-cell"' not in view, "a register row came with the view"
+        assert "Outlet temp" not in view, "a register row came with the view"
+
+    async def test_a_module_s_rows_come_into_its_place_when_asked_for(self, client):
+        """Into the module's own list, under its header, with the readings
+        the station already has rather than placeholders."""
+        view = (await client.get(self.VIEW)).text
+        params = {"component": "NL2-registers", "module": 0}
+        answer = await client.get("/api/module", params=params)
+        assert answer.status_code == 200
+        assert "Outlet temp" in answer.text, "the module's registers did not come"
+        assert answer.headers.get("datastar-mode") == "inner"
+        place = answer.headers.get("datastar-selector", "").removeprefix("#")
+        heads = view.index('<span class="module-label">PS1225:11</span>')
+        assert view.index(f'id="{place}"') > heads, "the rows land outside their module"
+        assert view.index(f'id="{place}"') < view.index('class="module-head"', heads), (
+            "the rows land in another module"
+        )
+
+        async def outlet_temperature_is_read():
+            rows = (await client.get("/api/module", params=params)).text
+            cell = re.search(r'<span id="NL2-registers-r0-0".*?</span></span>', rows, re.S)
+            return cell and 'class="placeholder"' not in cell.group(0)
+
+        await until(outlet_temperature_is_read)
+
+    async def test_its_stream_carries_only_the_modules_that_are_open(self, client):
+        """The page says which are open with the signals it opens the stream
+        with. A shut module's readings would land on rows that are not there,
+        and the browser would set each one aside with a warning."""
+        signals = {"tab": "one-module-open", "NL2_registers_module_0": True,
+                   "NL2_registers_module_1": False}
+        path = f"{self.VIEW}/stream?" + urlencode({"datastar": json.dumps(signals)})
+        events = await read_events(client, path, 2, headers=DATASTAR)
+        burst = next(event for event in events if "datastar-patch-elements" in event)
+        assert 'id="NL2-registers-r0-0"' in burst, "the open module's readings are not sent"
+        assert 'id="NL2-registers-r1-0"' not in burst, "a shut module's readings are sent"
+
+    @staticmethod
+    def head(view: str, label: str) -> str:
+        """The header button of the module with this label."""
+        end = view.index(f'<span class="module-label">{label}</span>')
+        return view[view.rindex("<button", 0, end) : end]
+
+    async def test_opening_a_module_asks_for_its_rows_and_then_their_readings(self, client):
+        """The rows first, then the stream again with the module open: the
+        other way round, its readings would arrive before its rows."""
+        view = (await client.get(self.VIEW)).text
+        assert "@get('/api/module?component=NL2-registers&amp;module=0')" in self.head(
+            view, "PS1225:11"
+        ), "opening the module does not ask for its rows"
+        params = {"component": "NL2-registers", "module": 0}
+        rows = (await client.get("/api/module", params=params)).text
+        landed = re.match(r'<div class="module-rows" data-init="([^"]*)"', rows)
+        assert landed and (
+            "el.dispatchEvent(new CustomEvent('hmi-view-change', {bubbles: true}))"
+            in landed.group(1)
+        ), "the rows do not tell the view they are in place"
+        # By putting a fresh copy of the element that holds the stream in its
+        # place: removing the old one cancels its stream, and the copy opens
+        # it again with what is open now. Asked for a second time from one
+        # attribute instead, Datastar loses track of the request, and it ran
+        # on after the view was closed.
+        holder = re.search(r'<div class="view-stream"[^>]*>', view)
+        assert holder and f"@get('{self.VIEW}/stream', {{requestCancellation: 'cleanup'}})" in (
+            holder.group(0)
+        ), "the stream has no element of its own"
+        reopen = re.search(r'data-on:hmi-view-change="([^"]*)"', view)
+        assert reopen and ".view-stream" in reopen.group(1) and (
+            "replaceWith(" in reopen.group(1) and "cloneNode()" in reopen.group(1)
+        ), "the view does not reopen its stream with a fresh element"
+
+    async def test_closing_a_module_drops_its_rows_and_then_their_readings(self, client):
+        """Gone rather than hidden: a hidden row nobody streams would show a
+        stale reading for a moment when the module is opened again. Opening
+        it again fetches the rows afresh."""
+        head = self.head((await client.get(self.VIEW)).text, "PS1225:11")
+        shut = re.search(r"\$NL2_registers_module_0 \? @get\([^)]*\) : \((.*)\)\"", head, re.S)
+        assert shut, f"shutting the module does nothing of its own: {head}"
+        assert "document.getElementById('NL2-registers-m0').replaceChildren()" in shut.group(1)
+        assert (
+            "el.dispatchEvent(new CustomEvent('hmi-view-change', {bubbles: true}))"
+            in shut.group(1)
+        ), "the view's stream still sends the shut module's readings"
+
+    async def test_closing_a_module_shuts_a_write_panel_open_in_it(self, client):
+        """The panel goes with its row. Left selected, the register's SET
+        would read as open when the module is opened again, with no panel
+        under it. A panel open in another module stays open."""
+        head = self.head((await client.get(self.VIEW)).text, "PS1225:11")
+        shut = re.search(r"\$NL2_registers_module_0 \? @get\([^)]*\) : \((.*)\)\"", head, re.S).group(1)
+        deselect = (
+            "document.getElementById('NL2-registers-m0')"
+            ".querySelector('.register-select[aria-expanded=true]')"
+            " && ($NL2_registers_selected = '')"
+        )
+        assert deselect in shut, f"a panel open in the module stays selected: {shut}"
+        assert shut.index(deselect) < shut.index("replaceChildren()"), (
+            "it looks for the open SET after the rows are gone"
+        )
 
 
 class TestAModboxHasAViewOfItsOwn:
@@ -1198,7 +1330,7 @@ class TestTheModboxSections:
         assert 'class="register-refresh"' not in view, "a ModBox register offers refresh"
 
     async def test_awg_and_ydfa_hold_their_seven_registers(self, client):
-        view = (await client.get(self.VIEW)).text
+        view = await opened(client, self.VIEW)
         start = view.index('<span class="module-label">AWG &amp; YDFA</span>')
         section = view[start : view.index('class="module-head"', start + 1)]
         read = re.findall(r'title="L4-OPCPA-NL2:ModBox:([^"\n]+)', section)
@@ -1213,9 +1345,9 @@ class TestTheModboxSections:
         ]
 
     async def test_a_register_is_read_under_the_laser_s_prefix(self, client):
-        """`<prefix>:ModBox:<suffix>`: the suffix is the component's, the
-        prefix is the laser's `prefix:`."""
-        view = (await client.get(self.VIEW)).text
+        """`$(P):ModBox:<suffix>`: the suffix is the component's, the
+        prefix is the laser's `$(P)`."""
+        view = await opened(client, self.VIEW)
         start = view.index('<span class="module-label">AWG &amp; YDFA</span>')
         section = view[start : view.index('class="module-head"', start + 1)]
         assert 'title="L4-OPCPA-NL2:ModBox:AWG:State' in section, section[:600]
@@ -1325,15 +1457,27 @@ class TestEveryRegisterCanBeReadAgain:
         return found.group(0)
 
     async def test_a_reading_and_a_setpoint_both_have_one(self, client):
-        view = (await client.get(self.VIEW)).text
+        view = await opened(client, self.VIEW)
         for pv, label in (self.READING, self.SETPOINT):
             button = self.refresh(view, label)
             assert f"pv={quote(pv + '.PROC', safe='')}&amp;value=1'" in button, button
 
     async def test_every_register_has_one(self, client):
-        view = (await client.get(self.VIEW)).text
+        view = await opened(client, self.VIEW)
         rows = view.count('class="register-cell"')
         assert rows and view.count('class="register-refresh"') == rows
+
+    async def test_its_icon_is_drawn_once_by_the_stylesheet(self, client):
+        """Not an icon in every row: a module has up to 80 of them, and the
+        copies were a fifth of its markup and of the elements a browser had
+        to set up before it could draw the rows."""
+        view = await opened(client, self.VIEW)
+        start = view.index('class="register-refresh"')
+        button = view[start : view.index("</button>", start)]
+        assert "<svg" not in button, f"the button carries its own icon: {button}"
+        css = (await client.get("/static/css/hmi.css")).text
+        rule = re.search(r"\.register-refresh::before\s*\{([^}]*)\}", css)
+        assert rule and "mask" in rule.group(1), "nothing draws the icon"
 
     async def test_processing_is_the_only_thing_it_can_write(self, client):
         """The endpoint takes 1 for a register's `.PROC` and nothing else:
@@ -1382,6 +1526,29 @@ class TestARegisterReadsFromTheLeft:
             assert 'class="panel register-tree"' in (await client.get(view)).text, view
 
 
+class TestARegisterLabelHasRoom:
+    """A register's label is a sentence ("Start peak current sampling
+    window"), not a device id: the card's default column, sized for
+    "Regen SY3PL50M:32", cut a fifth of them short. The tree gives its own
+    card a wider one. What still does not fit ends in an ellipsis and is
+    whole on hover, as every label is."""
+
+    @staticmethod
+    def rem(rule: str) -> float:
+        width = re.search(r"--hmi-label-width:\s*([\d.]+)rem", rule)
+        assert width, f"no label width in {rule!r}"
+        return float(width.group(1))
+
+    async def test_the_tree_widens_its_label_column(self, client):
+        css = (await client.get("/static/css/hmi.css")).text
+        card = re.search(r"\n\.card\s*\{([^}]*)\}", css).group(1)
+        tree = re.search(r"\.register-tree \.card\s*\{([^}]*)\}", css)
+        assert tree, "the tree keeps the panel's label column"
+        assert self.rem(tree.group(1)) > self.rem(card), (
+            "no more room for a register's label than for a device id"
+        )
+
+
 class TestARegisterRowIsJustItsLabel:
     """No info icon on a register: a tree of hundreds with an icon on every
     row is a column of icons. The PV is on the reading's own tooltip."""
@@ -1391,7 +1558,7 @@ class TestARegisterRowIsJustItsLabel:
         assert "info-icon" not in view, "a register row still has its hint icon"
 
     async def test_the_reading_still_names_its_pv(self, client):
-        view = (await client.get("/l4-opcpa/NL2/registers")).text
+        view = await opened(client, "/l4-opcpa/NL2/registers")
         cell = view[view.index('id="NL2-registers-r0-0"') :][:400]
         assert "L4-OPCPA-NL2:PS1225:11:" in cell, cell
 
@@ -1482,7 +1649,7 @@ class TestWritingARegister:
     READING = "L4-OPCPA-NL2:PS1225:11:T_out"
 
     async def test_only_a_setpoint_offers_to_be_written(self, client):
-        page = (await client.get("/l4-opcpa/NL2/registers")).text
+        page = await opened(client, "/l4-opcpa/NL2/registers")
         assert self.SETPOINT in page and self.READING in page, "registers missing"
         # By what each control is for, rather than by position: a row's value
         # cell is long enough to push its action column out of any window.
@@ -1557,7 +1724,7 @@ class TestTheWritePanelAppearsUnderItsRegister:
         """Between this register's row and the next one — measured against the
         row that follows rather than a count of characters, which only says
         how long the markup happens to be today."""
-        page = (await client.get("/l4-opcpa/NL2/registers")).text
+        page = await opened(client, "/l4-opcpa/NL2/registers")
         setpoint = page.index("L4-OPCPA-NL2:PS1225:11:SetPoint")
         next_row = page.index("L4-OPCPA-NL2:PS1225:11:Mode", setpoint)
         assert 'class="register-write"' in page[setpoint:next_row], (
@@ -1731,7 +1898,7 @@ class TestWritingToNonVolatileMemory:
             )
         ).text
         assert "non-volatile" in panel.lower(), "nothing says whether NV is armed"
-        assert quote("L4-OPCPA-NL2:NVWriteEnable", safe="") in panel, (
+        assert quote("L4-OPCPA-NL2:UseNVMemory", safe="") in panel, (
             "the arming PV is not written by the control"
         )
 
@@ -1783,7 +1950,7 @@ class TestTheTreeLooksLikeTheRestOfTheApp:
         """Not a list of its own invention: the label column and the right
         edge are the card's, so a register reads like every other reading in
         the HMI and nothing new has to be kept aligned."""
-        page = (await client.get("/l4-opcpa/NL2/registers")).text
+        page = await opened(client, "/l4-opcpa/NL2/registers")
         tree = page[page.index("register-tree") :]
         assert '<div class="row"' in tree, "the tree built its own geometry"
 
@@ -1791,7 +1958,7 @@ class TestTheTreeLooksLikeTheRestOfTheApp:
         """The Set button shares the value column rather than taking an action
         column of its own: a row's reading would otherwise be narrower for
         being writable, and a column of numbers has to line up to be read."""
-        page = (await client.get("/l4-opcpa/NL2/registers")).text
+        page = await opened(client, "/l4-opcpa/NL2/registers")
         tree = page[page.index("register-tree") :]
         rows = re.findall(r'<div class="row" data-has-action="(\w+)"', tree)
         assert rows, "no rows at all"
@@ -1843,17 +2010,33 @@ class TestRegisterMonitorsAreNotOnTheScreen:
             "a register is monitored for everyone on the panel screen"
         )
 
+    def test_a_tab_subscribes_only_the_modules_it_has_open(self):
+        """What a tab's stream of the view subscribes to, from the signals
+        it opens the stream with."""
+        view = self.pages()["l4-opcpa/NL2/registers"]
+        read = {pv.name for pv in view.showing({"NL2_registers_module_0": True}).all_pvs}
+        assert "L4-OPCPA-NL2:PS1225:11:SetPoint" in read, "the open module is not read"
+        assert "L4-OPCPA-NL2:PS1225:12:SetPoint" not in read, "a shut module is read"
+        assert "L4-OPCPA-NL2:UseNVMemory" in read, "the NV arm is in no module"
+
     def test_the_detail_view_reads_nothing_but_its_registers(self):
         """It is the laser's registers and the PV that arms a non-volatile
         write — not a second copy of the panel."""
+        from core.zones import load_zone
+
+        laser = next(
+            component.config
+            for component in load_zone("DEV").gui("l4-opcpa").components
+            if getattr(component.config, "id", None) == "NL2"
+        )
+        # What the config declares, whatever the modules are called.
+        own = {register.pv for module in laser.modules for register in module.registers}
+        own.add(laser.nv_write)
+
         pages = self.pages()
         detail = {pv.name for pv in pages["l4-opcpa/NL2/registers"].all_pvs}
         assert detail, "no registers at all"
-        extra = {
-            name
-            for name in detail
-            if ":PS1225:" not in name and not name.endswith(":NVWriteEnable")
-        }
+        extra = detail - own
         assert not extra, f"the tree reads something that is not its own: {extra}"
 
 
@@ -2227,6 +2410,32 @@ class TestAWordWrittenToANumericSetpoint:
         assert "number" in response.text
 
 
+class TestFiftyAndClose:
+    """An NL laser offers "50 + Close" beside its trigger-delay presets: one
+    press, written to a PV of its own. A laser that names no such PV shows
+    the presets as they always were."""
+
+    TAG = r'(?:[^>"]|"[^"]*")*>'
+
+    @staticmethod
+    def chips(page: str, laser: str) -> str:
+        start = page.index(f'<h2 class="panel-title">{laser}</h2>')
+        cog = page.index('aria-label="Set trigger delay"', start)
+        return page[page.index('class="preset-chips"', cog) : page.index('class="preset-custom"', cog)]
+
+    async def test_it_is_the_last_chip_and_writes_50_to_its_own_pv(self, client):
+        chips = self.chips((await client.get("/l4-opcpa")).text, "NL2")
+        labels = [label.strip() for label in re.findall(r">([^<>]+)</button>", chips)]
+        assert labels == ["50", "500", "700", "790", "50 + Close"], labels
+        button = re.search(r'<button[^>]*class="preset-chip"' + self.TAG + r"\s*50 \+ Close", chips).group(0)
+        assert "pv=CMD_NL2_DELAY_50_CLOSE&amp;value=50" in button
+
+    async def test_a_laser_without_it_shows_the_presets_as_before(self, client):
+        chips = self.chips((await client.get("/l4-opcpa")).text, "NL4")
+        labels = [label.strip() for label in re.findall(r">([^<>]+)</button>", chips)]
+        assert labels == ["50", "500", "790"], labels
+
+
 class TestTheAttenuatorTakesAWholePosition:
     """The attenuator is set to a step position, so its setpoint is an
     integer: the field cannot take a decimal point, and the endpoint refuses
@@ -2271,7 +2480,7 @@ class TestTheWritePanelOpensAndShutsLikeACog:
         return page[page.rindex("<button", 0, end) : end]
 
     async def test_pressing_set_again_shuts_the_panel(self, client):
-        page = (await client.get("/l4-opcpa/NL2/registers")).text
+        page = await opened(client, "/l4-opcpa/NL2/registers")
         button = self.set_button(page)
         assert "L4-OPCPA-NL2:PS1225:11:SetPoint" in button, (
             "the button does not know which register it is already showing"
@@ -2287,7 +2496,7 @@ class TestTheWritePanelOpensAndShutsLikeACog:
         )
 
     async def test_the_open_button_is_filled_in(self, client):
-        page = (await client.get("/l4-opcpa/NL2/registers")).text
+        page = await opened(client, "/l4-opcpa/NL2/registers")
         assert "aria-expanded" in self.set_button(page), (
             "the button never says whether its panel is open"
         )
@@ -2316,7 +2525,7 @@ class TestTheNvControlIsOnlyWhereItApplies:
     ):
         panel = await self.select(client, "L4-OPCPA-NL2:PS1225:11:Mode")
         assert "non-volatile" not in panel.lower(), "the NV control is drawn anyway"
-        assert "NVWriteEnable" not in panel and "nv-status" not in panel, (
+        assert "UseNVMemory" not in panel and "nv-status" not in panel, (
             "the NV control's status line is drawn anyway"
         )
 
@@ -2332,12 +2541,50 @@ class TestTheNvControlIsOnlyWhereItApplies:
         setpoint of one module, then of the next, and the page held two
         copies of the live NV widget under one id — and a live update goes to
         the first element with that id, which was the stale, hidden one. Each
-        selection empties every slot before it fills its own."""
+        selection empties every slot before it fills its own.
+
+        By emptying the slots, not by removing what is in them: on the first
+        selection there is nothing to remove, and the browser warns that the
+        removal found no target. There is always a slot: the one being filled."""
         body = await self.select(client, "L4-OPCPA-NL2:PS1225:12:SetPoint")
-        clear = body.find("data: mode remove\ndata: selector .register-write > *")
-        fill = body.find("data: mode inner")
-        assert clear != -1, "the other slots keep their old panels"
+        events = body.split("\n\n")
+        clear = next(
+            (i for i, event in enumerate(events)
+             if "data: selector .register-write\n" in event + "\n"
+             and "data: mode inner" in event and "data: elements" not in event),
+            None,
+        )
+        fill = next(i for i, event in enumerate(events) if "register-write-inner" in event)
+        assert clear is not None, f"the other slots keep their old panels: {body}"
         assert clear < fill, "the slots are emptied after the new panel lands"
+        assert "data: mode remove" not in body, "it removes what may not be there"
+
+    async def test_a_stream_opens_without_the_box(self, client):
+        """Only the write panel draws it (`/api/register`), from the readings
+        the station has at that moment. The update a stream opens with
+        brings up to date what the page drew, and the page drew no box:
+        sent there with no NV panel open, it lands nowhere, and the browser
+        warns about it each time the stream opens."""
+        for selected in ("", "L4-OPCPA-NL2:PS1225:11:SetPoint"):
+            signals = {"tab": f"nv-{selected or 'none'}", "NL2_registers_selected": selected}
+            path = "/l4-opcpa/NL2/registers/stream?" + urlencode({"datastar": json.dumps(signals)})
+            events = await read_events(client, path, 2, headers=DATASTAR)
+            burst = next(event for event in events if "datastar-patch-elements" in event)
+            assert 'id="NL2-registers-nv"' not in burst, f"sent with {selected or 'nothing'} selected"
+
+    def test_a_change_to_the_arm_still_redraws_the_box(self):
+        """So a box in an open panel follows the device."""
+        from core.epics.types import PvId, PvSample
+        from core.jinja import create_environment
+        from core.page import build_pages
+        from core.components import PvReader
+        from core.zones import load_zone
+
+        view = build_pages(load_zone("DEV"), create_environment())["l4-opcpa/NL2/registers"]
+        nv = PvId("L4-OPCPA-NL2:UseNVMemory")
+        armed = PvReader({nv: PvSample(name=nv.name, ok=True, value=1, timestamp=1.0)}, True)
+        patch = view.render_patch(armed, [nv]) or ""
+        assert 'id="NL2-registers-nv"' in patch and "checked" in patch, patch
 
 
 class TestAFailedWriteIsPutRight:
@@ -2347,7 +2594,7 @@ class TestAFailedWriteIsPutRight:
     the operator meant. So a failure is said, beside the control, and then the
     PV is read again and whatever displays it is redrawn from the answer."""
 
-    NV = "L4-OPCPA-NL2:NVWriteEnable"
+    NV = "L4-OPCPA-NL2:UseNVMemory"
     STATUS = "NL2-registers-nv-status"
 
     @pytest.fixture
@@ -2504,7 +2751,7 @@ class TestRegisterUnitsComeFromTheDevice:
         async with app.test_app() as running:
             client = running.test_client()
             await client.post("/login", form={"username": "test", "password": "test"})
-            page = (await (await client.get("/l4-opcpa/NL2/registers")).get_data()).decode()
+            page = await opened(client, "/l4-opcpa/NL2/registers")
         row = page[page.index('id="NL2-registers-r0-0"') :][:300]
         assert " K" in row or ">K<" in row, f"not the record's unit: {row!r}"
         assert "°C" not in row, f"the zone file's unit: {row!r}"

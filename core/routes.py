@@ -4,6 +4,7 @@
     GET  /<gui>              the screen, server-rendered from the hub's cache
     GET  /<gui>/stream       Datastar SSE — element patches as PVs report
     GET  /<gui>/<key>/<view> a component's detail view, patched in its place
+    GET  /api/module         one module of a register tree, when it is opened
     POST /api/write          one PV write, with the result patched back
     POST /api/lock           take, release or force control of an exclusive PV
     POST /api/hidden         which components a workstation hides; moves their control
@@ -78,6 +79,7 @@ def build_blueprint(pages: dict[str, Page], *, home: str) -> Blueprint:
     screens.add_url_rule("/api/lock", "lock", lock, methods=["POST"])
     screens.add_url_rule("/api/waveforms", "waveforms", waveforms, methods=["GET"])
     screens.add_url_rule("/api/register", "register", register_panel, methods=["GET"])
+    screens.add_url_rule("/api/module", "module", module_rows, methods=["GET"])
     screens.add_url_rule("/api/palette", "palette", set_palette, methods=["POST"])
     screens.add_url_rule("/api/hidden", "hidden", set_hidden, methods=["POST"])
     return screens
@@ -243,14 +245,14 @@ def _add_gui_routes(blueprint: Blueprint, slug: str) -> None:
         # Which browser tab this is, so the stream can say which locks are
         # its own. Datastar sends it with the `@get` that opens the stream.
         tab = tab_of(signals)
-        # The components this workstation has hidden, as the page sends
-        # them: not streamed, not subscribed to.
-        hidden = signals.get("hidden")
-        hidden = [key for key in hidden if isinstance(key, str)] if isinstance(hidden, list) else []
         return DatastarResponse(
             _stream_events(
                 slug,
-                pages[slug].without(hidden),
+                # What this tab shows, from what it says with the request:
+                # not the components the workstation hides, nor the rows of
+                # a register module it has not opened. Neither is streamed or
+                # subscribed to.
+                pages[slug].showing(signals),
                 hub,
                 settings,
                 user=who.user if who else "-",
@@ -378,14 +380,48 @@ async def register_panel() -> DatastarResponse:
             # panel at a time. A hidden slot that kept its last panel kept a
             # copy of the live NV widget too, under the same id as the one
             # being shown — and a live update lands on the first element with
-            # that id, which could be the stale one nobody can see.
-            SSE.remove_elements(selector=".register-write > *"),
+            # that id, which could be the stale one nobody can see. Emptied
+            # rather than their contents removed: a removal that finds nothing,
+            # as on the first selection, is a warning in the browser, and
+            # there is always a slot — the one about to be filled.
+            SSE.patch_elements("", selector=".register-write", mode=ElementPatchMode.INNER),
             SSE.patch_elements(
                 str(markup),
                 selector=f"#{component.slot(pv)}",
                 mode=ElementPatchMode.INNER,
             ),
         ]
+    )
+
+
+async def module_rows() -> Response:
+    """One module's registers, when an operator opens it.
+
+    A register tree arrives as its modules' headers: a browser sets up every
+    element it is given before it draws, and a device's hundreds of rows held
+    the view back for a second. The rows go into the module's own list, drawn
+    from the readings the station already has.
+    """
+    key = (request.args.get("component") or "").strip()
+    asked = request.args.get("module") or ""
+    component = _component(key)
+    index = int(asked) if asked.isdigit() else -1
+    found = component.module_rows(index) if hasattr(component, "module_rows") else None
+    if found is None:
+        logger.warning("module refused: no module %r of register tree %r", asked, key)
+        return Response("", status=404)
+
+    _settings, hub, pages = state()
+    page = next(p for p in pages.values() if component in list(p.gui.walk()))
+    template, extra = found
+    reader = PvReader(hub.snapshot(page.all_pvs), hub.link_ok)
+    return Response(
+        str(page.render_part(component, template, reader, **extra)),
+        content_type="text/html; charset=utf-8",
+        headers={
+            "datastar-selector": f"#{component.module_place(index)}",
+            "datastar-mode": "inner",
+        },
     )
 
 

@@ -165,7 +165,7 @@ def set_session_cookie(response: Response, cookie: str, identity: Identity) -> N
         max_age=identity.seconds_left,
         httponly=True,
         samesite="Lax",
-        secure=current_app.hmi.settings.session_cookie_secure,
+        secure=current_app.hmi.settings.cookie_secure,
         path="/",
     )
 

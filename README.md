@@ -58,11 +58,16 @@ and **Vacuum** (both pure YAML, no Python written for them). Values move, alarms
 appear, buttons write. **Monitor**, beside your name in the header, is the
 diagnostics dashboard — see [The monitor page](#the-monitor-page).
 
-With only Docker installed, the same thing in a container:
+With only Docker installed, the same thing in a container, served the way a
+station serves it, over HTTPS (see [HTTPS](#https)):
 
 ```bash
-docker compose up --build       # ZONE_CODE=DEV, simulator, DEV=1, :8082
+docker compose up --build       # ZONE_CODE=DEV, simulator, DEV=1
 ```
+
+Open <https://localhost:8443> (<http://localhost:8082> redirects there) and
+accept the self-signed certificate once. `make run-tls` does the same from a
+checkout.
 
 Against a **real EPICS IOC on your own machine** — same Channel Access, same
 `aioca` code path as the hall, nothing simulated in Python:
@@ -136,8 +141,9 @@ request renews it — page loads, writes, and the stream reconnecting — so
 `SESSION_HOURS` is how long a station may sit unused, not how long a sign-in
 lasts. If it does lapse, the next stream reconnect or write sends the browser
 to the login form rather than leaving the screen frozen. It is
-`HttpOnly`, `SameSite=Lax`, and `Secure` as soon as you set
-`SESSION_COOKIE_SECURE=1` — do that the moment there is TLS in front.
+`HttpOnly`, `SameSite=Lax`, and `Secure` whenever the station serves HTTPS
+itself (`TLS_CERT`, the image's default). When TLS ends at a proxy in front
+instead, set `SESSION_COOKIE_SECURE=1`.
 
 `SESSION_SECRET` is **required** outside `DEV=1`: a generated key works
 perfectly until the process restarts, which is the worst possible moment to find
@@ -170,6 +176,41 @@ screen someone forgot to protect" has to be impossible rather than unlikely.
 `PUBLIC_PATHS` in that file is the complete list of what is reachable without
 signing in: the login form, the health endpoints (a container probe has no
 credentials) and `/static/`.
+
+## HTTPS
+
+The image serves HTTPS on **8443**, and **8082**, the port operators have
+bookmarked, redirects every request there. It isn't for the encryption alone:
+a browser speaks HTTP/2 only over TLS, and over HTTP/1.1 it opens at most six
+connections to one host:port, counted across all its tabs. Every screen and
+every open detail view holds a stream. So a screen with five Registers views
+open uses all six, and the next click, even a move to another screen, waits for
+a connection that never frees. Over HTTP/2 all of them share one connection.
+
+On its first start a station makes a **self-signed certificate** (`core/tls.py`)
+for its hostname, its fully qualified name, `localhost` and the loopback
+addresses, valid for 825 days, and keeps it at `/app/tls/hmi.pem`, key
+included. Restarts keep it. It is replaced only when it is about to expire or
+stops covering a name, because every browser that accepted it would have to
+accept the new one.
+
+- **Browsers warn about it** until it is trusted, and Chrome remembers that
+  an operator went past the warning for only about a week. To stop the
+  warning, import the certificate on the stations
+  (`openssl x509 -in hmi.pem` prints just the certificate), or give the station
+  one from a CA they already trust: `TLS_CERT`/`TLS_KEY` and
+  `TLS_SELF_SIGNED=0`.
+- **Keep `/app/tls` on a volume**, or a rebuilt container makes a new one.
+- **Add the names operators type** with `TLS_NAMES` (a DNS alias, an IP
+  address). The certificate is remade to cover them on the next start.
+- The plain port still answers `/health/…` itself, so a container probe needs
+  no certificate.
+- A standalone camera gateway serves HTTPS on 8083 with the same certificate
+  (point `CAMERA_GATEWAY` at `https://…:8083`): an HTTPS page may not open a
+  plain `ws://` socket.
+
+`make run` stays plain HTTP on 8082. `make run-tls` serves HTTPS the way the
+image does, with its certificate in `.tls/`.
 
 ## Adding a screen
 
@@ -235,7 +276,11 @@ A widget is a **value cell, pill or list — never a row**. Labels, cog buttons,
 inputs and preset chips are rendered once and never patched, so a patch cannot
 land in the middle of an operator typing a setpoint or close a panel they just
 opened. Expandable regions are always rendered and shown/hidden client-side by a
-Datastar signal.
+Datastar signal, with one exception: a register tree's modules. A device has
+hundreds of registers, and setting up every row held a browser for a second
+before it drew the view. So the view arrives as its modules' headers, a module's
+rows are fetched when it is opened (`/api/module`), and the view's stream sends
+and subscribes only the open modules' readings (`Page.showing`).
 
 One widget per *screen* would repaint everything whenever any of forty PVs
 twitched; one per *PV* would mean hundreds of ids. A cell is the unit an
@@ -388,13 +433,18 @@ the browser, and the page never writes to the machine.
 | `ZONE_CODE` | *(from the hostname)* | Which `zones/<code>/` to serve |
 | `SESSION_SECRET` | — | Signs the session cookie. **Required** unless `DEV=1` |
 | `SESSION_HOURS` | `720` | How long a station may go unused before signing in again (30 days); every request renews it |
-| `SESSION_COOKIE_SECURE` | `0` | `Secure` on the cookie. Set it when there is TLS in front |
+| `SESSION_COOKIE_SECURE` | `0` | `Secure` on the cookie when TLS ends at a proxy in front. Not needed with `TLS_CERT`, which sets it |
 | `LDAP_SERVER_URL` | — | e.g. `ldap://10.78.0.11`. Unset means LDAP sign-in is off |
 | `LDAP_UPN_DOMAIN` | `lcs.local` | `<user>@<this>` is what gets bound |
 | `LDAP_USE_TLS` | `0` | LDAPS (port 636). Certificates are not verified yet — see the gaps |
 | `LDAP_TIMEOUT_SECONDS` | `5` | How long a sign-in waits for the directory |
 | `EPICS_BACKEND` | `sim` | `sim` (built-in simulator) or `aioca` (real network) |
-| `PORT` / `HOST` | `8082` / `0.0.0.0` | The port the React app used; operators have it bookmarked |
+| `PORT` / `HOST` | `8082` / `0.0.0.0` | The port the React app used; operators have it bookmarked. With TLS on it only redirects to `TLS_PORT` |
+| `TLS_CERT` | — *(image: `/app/tls/hmi.pem`)* | The certificate, PEM. Set: HTTPS (and HTTP/2) on `TLS_PORT`. See [HTTPS](#https) |
+| `TLS_KEY` | — | Its private key. Unset: the key is in `TLS_CERT`'s file |
+| `TLS_SELF_SIGNED` | `0` *(image: `1`)* | Make a self-signed certificate at `TLS_CERT` when there is none, or it is expiring or misses a name |
+| `TLS_NAMES` | — | Comma-separated names a self-signed certificate covers besides the hostname and localhost |
+| `TLS_PORT` | `8443` | Where HTTPS listens. Set it to `PORT` for HTTPS alone, with no redirect |
 | `RENDER_INTERVAL` | `0.15` | Seconds a burst of updates is collected before one render |
 | `HEARTBEAT_SECONDS` | `2.0` | Stream heartbeat; must stay well under the watchdog's 6 s |
 | `PREWARM` | `1` | Hold the screens' monitors for the process lifetime, so the first render has real values |
@@ -405,7 +455,7 @@ the browser, and the page never writes to the machine.
 | `DEV` | `0` | Reload templates on every render, **and accept `test`/`test`** |
 | `LOG_LEVEL` | `INFO` | |
 | `LOG_DIR` | — | Keep the log book on disk here too (rotating `eli-hmi.jsonl`), so `/monitor` shows the run before a restart. Unset: memory only |
-| `CAMERA_GATEWAY` | `embedded` | Who serves camera frames: this process, a standalone gateway's URL (`http://station:8083`), or `off`. See [cameras/](cameras/README.md) |
+| `CAMERA_GATEWAY` | `embedded` | Who serves camera frames: this process, a standalone gateway's URL (`https://station:8083`), or `off`. See [cameras/](cameras/README.md) |
 | `CAMERA_PORT` | `8083` | Where the standalone gateway (`python -m cameras`) listens |
 
 Channel Access reads its own environment too (`EPICS_CA_ADDR_LIST`,
@@ -460,6 +510,10 @@ ADRs. They are all in git history; this table maps each to its successor.
 - **LDAPS does not verify the certificate** (`LDAP_USE_TLS=1` encrypts but
   trusts anything), as the React app's `rejectUnauthorized: false` did. Fine
   on a closed zone network, not fine over anything wider.
+- **A self-signed certificate is a warning on every browser, again every
+  week or so,** until the stations import it or a CA's certificate replaces it. Chrome also keeps
+  nothing in its HTTP cache from a site whose certificate it doesn't trust, so
+  until then every page load fetches the stylesheet and `datastar.js` again.
 - **Nothing rate-limits sign-in attempts.** The console shows a wave of them;
   nothing slows one down.
 - **A session cannot be revoked.** A stateless cookie is valid until it expires
@@ -481,7 +535,8 @@ ADRs. They are all in git history; this table maps each to its successor.
 
 ## Conventions
 
-- The port is **8082**, not 8000 or 3000.
+- The port is **8082**, not 8000 or 3000. With HTTPS on, as in the image, it
+  redirects to **8443**.
 - Commit subjects are short imperative; prefix with the Jira/issue id when
   there is one (e.g. `OPHMI-15: ...`).
 - See [AGENTS.md](AGENTS.md) for guidance aimed at coding agents.

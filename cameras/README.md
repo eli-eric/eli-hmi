@@ -160,7 +160,7 @@ page changes either way.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `CAMERA_GATEWAY` | `embedded` | `embedded`: the HMI serves frames itself. `http://station:8083`: a standalone gateway does, and pages connect there. `off`: no frames |
+| `CAMERA_GATEWAY` | `embedded` | `embedded`: the HMI serves frames itself. `https://station:8083` (`http://` without TLS): a standalone gateway does, and pages connect there. `off`: no frames |
 | `CAMERA_PORT` | `8083` | Where `python -m cameras` listens |
 | `SESSION_SECRET` | — | **Must be the same** for HMI and gateway: the gateway checks the HMI's cookie |
 | `EPICS_BACKEND` | `sim` | `sim` draws frames; `aioca` monitors the waveform PVs |

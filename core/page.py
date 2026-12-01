@@ -18,7 +18,7 @@ import logging
 import secrets
 
 from dataclasses import dataclass, replace
-from typing import Any, Iterable, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 
 from jinja2 import Environment
 from markupsafe import Markup
@@ -89,6 +89,29 @@ class _Banner:
         return {"ok": reader.is_connected}
 
 
+class _Rendered(Mapping[str, Markup]):
+    """A component's widgets as its templates read them, `w['<role>']`, each
+    rendered the first time it is asked for. A register tree has hundreds,
+    and draws none of them itself: its rows are drawn a module at a time."""
+
+    def __init__(self, page: "Page", component: Component, reader: PvReader):
+        self._page = page
+        self._component = component
+        self._reader = reader
+        self._done: dict[str, Markup] = {}
+
+    def __getitem__(self, role: str) -> Markup:
+        if role not in self._done:
+            self._done[role] = self._page.render_widget(self._component.widgets[role], self._reader)
+        return self._done[role]
+
+    def __iter__(self):
+        return iter(self._component.widgets)
+
+    def __len__(self) -> int:
+        return len(self._component.widgets)
+
+
 class Page:
     """A renderable screen: one GUI of one zone."""
 
@@ -109,10 +132,11 @@ class Page:
         #: what its stream keeps alive (`LockTable.watch`).
         self.exclusive_pvs: frozenset[str] = self.written_pvs & self.locks.exclusive
 
+        #: Ids of the widgets this page leaves out: the readings of a module
+        #: nobody has opened (`showing`).
+        self._left_out: frozenset[str] = frozenset()
         self._by_pv: dict[PvId, list[Widget]] = {}
-        for widget in gui.all_widgets():
-            for pv in widget.pvs:
-                self._by_pv.setdefault(pv, []).append(widget)
+        self.reindex()
 
         # Where each component's detail views are fetched from, by view slug.
         # Asked once: building a view builds its components, and a register
@@ -130,9 +154,13 @@ class Page:
     def reindex(self) -> None:
         """Rebuild PV -> widgets, after a component re-declared its widgets."""
         self._by_pv = {}
-        for widget in self.gui.all_widgets():
+        for widget in self._widgets():
             for pv in widget.pvs:
                 self._by_pv.setdefault(pv, []).append(widget)
+
+    def _widgets(self) -> Iterable[Widget]:
+        """Every widget on this page: its components', less what it leaves out."""
+        return (w for w in self.gui.all_widgets() if w.id not in self._left_out)
 
     def choosable(self, names: Iterable[str]) -> list[str]:
         """The names among these that a workstation can hide on this screen:
@@ -185,6 +213,30 @@ class Page:
         # after the grace period, as a closed tab's would (`core.locks`).
         narrowed.written_pvs = written_pvs(narrowed.gui)
         narrowed.exclusive_pvs = narrowed.written_pvs & self.locks.exclusive
+        return narrowed
+
+    def showing(self, signals: Mapping[str, Any]) -> "Page":
+        """This screen as one browser tab shows it, from the signals the tab
+        opened its stream with: what the stream subscribes to and patches.
+
+        Without the top-level components the workstation has hidden
+        (`without`), and without the widgets a component leaves out for these
+        signals — the readings of every module of a register tree that is not
+        open, whose rows are not on the page (`Component.left_out`).
+        """
+        hidden = signals.get("hidden")
+        hidden = [key for key in hidden if isinstance(key, str)] if isinstance(hidden, list) else []
+        shown = self.without(hidden)
+        left_out = frozenset(
+            component.widgets[role].id
+            for component in shown.gui.walk()
+            for role in component.left_out(signals)
+        )
+        if not left_out:
+            return shown
+        narrowed = copy.copy(shown)
+        narrowed._left_out = left_out
+        narrowed.reindex()
         return narrowed
 
     # ------------------------------------------------------------------ queries
@@ -273,21 +325,8 @@ class Page:
         detail_urls = self._detail_urls.get(component.key, {})
         markup = Markup(
             template.render(
-                c=component.config,
-                # Where each of this component's detail views is fetched
-                # from, by slug — `detail_urls['registers']`. Built by the
-                # page because only the page knows which screen it is on.
-                detail_urls=detail_urls,
-                w={role: self.render_widget(widget, reader) for role, widget in component.widgets.items()},
-                s=component.signals,
-                comp=component,
-                # How a write control learns that its PV is exclusive, and
-                # which entry of `_locks` it follows (`controls.lock_gate`).
-                lock_key=self.locks.key,
-                # The unit whose strip this component draws, if it is one.
-                unit=self.unit_for(component),
+                **self._context(component, reader),
                 children=[self.render_component(child, reader) for child in component.children],
-                **component.context(),
             )
         )
         if not detail_urls:
@@ -302,6 +341,38 @@ class Page:
         return Markup(
             '<div class="view-host"><div class="view-slot" id="{}"></div>{}</div>'
         ).format(detail_slot(component), markup)
+
+    def render_part(
+        self, component: Component, template: str, reader: PvReader, **extra: Any
+    ) -> Markup:
+        """Part of a component, drawn on its own by another of its templates:
+        rows asked for after the component itself was drawn. The template is
+        given what the component's own template is given, so the two draw
+        alike, and `extra` besides."""
+        return Markup(
+            self._env.get_template(template).render(
+                **self._context(component, reader), **extra
+            )
+        )
+
+    def _context(self, component: Component, reader: PvReader) -> dict[str, Any]:
+        """What a component's templates are given, besides its children."""
+        return dict(
+            c=component.config,
+            # Where each of this component's detail views is fetched from, by
+            # slug — `detail_urls['registers']`. Built by the page because only
+            # the page knows which screen it is on.
+            detail_urls=self._detail_urls.get(component.key, {}),
+            w=_Rendered(self, component, reader),
+            s=component.signals,
+            comp=component,
+            # How a write control learns that its PV is exclusive, and which
+            # entry of `_locks` it follows (`controls.lock_gate`).
+            lock_key=self.locks.key,
+            # The unit whose strip this component draws, if it is one.
+            unit=self.unit_for(component),
+            **component.context(),
+        )
 
     def render(
         self,
@@ -402,9 +473,16 @@ class Page:
         the milliseconds between the page render and the stream connecting, and
         an operator should never be looking at a value that is one update behind
         with nothing to tell them so.
+
+        Only what the page drew: a widget drawn on demand is left out
+        (`Widget.on_demand`).
         """
         parts = [str(self.render_widget(self.link_banner, reader))]
-        parts.extend(str(self.render_widget(widget, reader)) for widget in self.gui.all_widgets())
+        parts.extend(
+            str(self.render_widget(widget, reader))
+            for widget in self._widgets()
+            if not widget.on_demand
+        )
         return "\n".join(parts)
 
     def render_patch(self, reader: PvReader, dirty: Iterable[PvId]) -> str | None:

@@ -14,3 +14,4 @@ ioc
 .claude
 .vscode
 .env*
+.tls

@@ -6,7 +6,7 @@
 Same image, same code and same zone folders as the HMI; a different process,
 so a burst of camera traffic — a wall of tiles opening, a dozen focus views —
 cannot delay a control write or a screen's SSE stream. Point the HMI at it
-with `CAMERA_GATEWAY=http://<station>:8083`; pages then open their camera
+with `CAMERA_GATEWAY=https://<station>:8083` (`http://` without TLS); pages then open their camera
 socket here, and `/monitor` reads this process's statistics.
 
 What it shares with the HMI is the sign-in, not a session store: the HMI's
@@ -31,6 +31,7 @@ from core.auth import COOKIE_NAME, SessionCodec, session_secret
 from core.login import install_socket_gate
 from core.server import build_frame_source, serve_config, signal_trigger
 from core.settings import Settings, SettingsError
+from core.tls import TlsError
 from core.zones import ZoneError, load_zone, resolve_zone_code
 
 logger = logging.getLogger("cameras")
@@ -97,11 +98,12 @@ def main() -> int:
     try:
         settings = Settings.from_env()
         app = create_gateway_app(settings)
-    except (ZoneError, SettingsError, ValueError) as exc:
+        # Its own port, in HTTPS when the HMI's pages are: a page served over
+        # HTTPS may not open a plain `ws://` socket.
+        config = serve_config(settings, port=settings.camera_port)
+    except (ZoneError, SettingsError, TlsError, ValueError) as exc:
         print(f"Configuration error: {exc}", file=sys.stderr)
         return 2
-    config = serve_config(settings)
-    config.bind = [f"{settings.host}:{settings.camera_port}"]
     trigger = signal_trigger(app.cameras.shutting_down, before=lambda: logger.info("shutting down"))
     asyncio.run(serve(app, config, shutdown_trigger=trigger))
     return 0

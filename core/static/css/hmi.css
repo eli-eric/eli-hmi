@@ -819,6 +819,16 @@ body {
   margin-top: calc(var(--hmi-open-outline) + var(--hmi-open-offset));
 }
 
+/* A register's label is a sentence ("Start peak current sampling window"),
+ * not a device id, so the tree's card has a wider label column than the
+ * panel's. Not so wide that a writable register's reading is squeezed out by
+ * its SET button: 16rem fitted every label and left those readings
+ * unreadable. The longest labels end in an ellipsis and are whole on hover.
+ * Still one width for the whole card, so every module's rows line up. */
+.register-tree .card {
+  --hmi-label-width: 12rem;
+}
+
 /* How many registers are behind it: a module with four is worth opening on a
  * glance, one with sixty is a decision. */
 .module-count {
@@ -962,6 +972,20 @@ body {
 
 .register-refresh:hover:not(:disabled) {
   background: var(--color-surface-light);
+}
+
+/* Its icon, drawn here once rather than sent as an SVG in every row: a
+ * module has up to 80 rows, and the copies were a fifth of its markup and of
+ * the elements a browser sets up before it draws them. A mask, so it takes
+ * the button's text colour. The button's aria-label names it. */
+.register-refresh::before {
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M17.65 6.35A7.96 7.96 0 0 0 12 4a8 8 0 1 0 7.73 10h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z'/%3E%3C/svg%3E");
+  content: '';
+  width: 12px;
+  height: 12px;
+  background-color: currentColor;
+  -webkit-mask: var(--icon) center / contain no-repeat;
+  mask: var(--icon) center / contain no-repeat;
 }
 
 /* Open, and filled in to say so — the same inversion a cog uses, because it

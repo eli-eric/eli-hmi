@@ -329,7 +329,7 @@ class TestAComponentIsAUnitOfControl:
         assert {"CMD_NL2_START_LASER", "CMD_NL2_STOP_LASER"} <= nl2.pvs
         assert "L4-OPCPA-NL2:SM5-SH:50:SetPosition" in nl2.pvs, "the shutter is left out"
         assert "L4-OPCPA-NL2:PS1225:11:SetPoint:W" in nl2.pvs, "a register setpoint is left out"
-        assert "L4-OPCPA-NL2:NVWriteEnable" in nl2.pvs, "the NV arm is left out"
+        assert "L4-OPCPA-NL2:UseNVMemory" in nl2.pvs, "the NV arm is left out"
 
     def test_reading_a_register_again_is_shared(self, units):
         """The register tree says so itself: processing a record changes
@@ -680,7 +680,10 @@ class TestOnTheScreen:
         from core.page import build_pages
 
         view = build_pages(zone, create_environment())["l4-opcpa/NL2/registers"]
-        body = unescape(view.render_view(PvReader({}, True)))
+        # The SET buttons are in a module's rows, drawn when it is opened.
+        [tree] = view.gui.components
+        template, extra = tree.module_rows(0)
+        body = unescape(view.render_part(tree, template, PvReader({}, True), **extra))
         key = view.locks.key("CMD_NL2_START_LASER")
         sets = re.findall(r'<button type="button" class="register-select"' + self.TAG, body)
         assert sets, "no register can be set"
