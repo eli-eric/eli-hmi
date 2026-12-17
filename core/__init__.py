@@ -16,6 +16,7 @@ adding a new kind of thing a screen can show is a folder under `components/`.
     server.py       start-up: resolve the zone, seed the simulator, warm the cache
     tls.py          the self-signed certificate a station makes for HTTPS (and HTTP/2)
     epics/          monitors, cache, the simulator, aioca
+    archiver/       a PV's past samples: the zone's archiver, or the simulator's
     render/         severity -> tone, readouts, number formats
     jinja.py        template search path and the widget renderer
 

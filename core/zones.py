@@ -40,8 +40,9 @@ from pathlib import Path
 from typing import Any, Iterable
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
+from core.archiver.cpva import archive_access_url
 from core.components import Component, ComponentConfig, ComponentError, get as get_component, slug
 from core.macros import MacroError, checked, expand
 
@@ -81,6 +82,21 @@ class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
 
+class ArchiverFile(Strict):
+    """`archiver:` in `zone.yaml`: where the zone's PVs are archived."""
+
+    url: str = Field(
+        description="The archiver's archive-access address, as CS-Studio's Data "
+        "Browser shows it under Archive Info, e.g. "
+        "'http://10.64.0.75:9812/archive-access/api/1.0'. A leading 'json:' is dropped.",
+    )
+
+    @field_validator("url")
+    @classmethod
+    def _http_url(cls, value: str) -> str:
+        return archive_access_url(value)
+
+
 class ZoneFile(Strict):
     """`zones/<CODE>/zone.yaml`."""
 
@@ -96,6 +112,11 @@ class ZoneFile(Strict):
         default_factory=list,
         description="Optional explicit menu order, by folder name. Folders not "
         "listed follow, ordered by their own `order:` then name.",
+    )
+    archiver: ArchiverFile | None = Field(
+        default=None,
+        description="Where this zone's PVs are archived, for trends and history. "
+        "None: the zone has no archiver the HMI can read.",
     )
 
 
@@ -233,6 +254,9 @@ class Zone:
     guis: list[Gui] = field(default_factory=list)
     #: How this zone came to be selected, for `/stats` and the start-up log.
     resolved_by: str = "explicit"
+    #: The archive-access address of the zone's archiver (`core.archiver`), or
+    #: None when `zone.yaml` names none.
+    archiver: str | None = None
 
     def gui(self, slug: str) -> Gui | None:
         return next((gui for gui in self.guis if gui.slug == slug), None)
@@ -373,6 +397,7 @@ def load_zone(code: str, *, resolved_by: str = "explicit") -> Zone:
         hostnames=list(meta.hostnames),
         path=path,
         resolved_by=resolved_by,
+        archiver=meta.archiver.url if meta.archiver else None,
     )
 
     folders = sorted(

@@ -39,6 +39,7 @@ from datastar_py.quart import DatastarResponse
 from markupsafe import Markup, escape
 from quart import Blueprint, Response, current_app, request
 
+from core.archiver import ArchiverHealth
 from core.clients import Client
 from core.epics.hub import MonitorInfo
 from core.epics.types import PvSample
@@ -200,6 +201,11 @@ class Overview:
     #: (label, value) pairs: what is running, and how it was configured.
     process: list[tuple[str, str]]
     config: list[tuple[str, str]]
+    #: The zone's archiver: `up`, `DOWN`, `none` or `?` (not asked), its tone,
+    #: and where it is and what it said, for the tooltip.
+    archiver: str = "?"
+    archiver_tone: str = "unknown"
+    archiver_detail: str = ""
 
 
 @dataclass(frozen=True)
@@ -338,6 +344,7 @@ def collect(
     loop_lag: float | None = None,
     log: bool = True,
     cameras: dict | None = None,
+    archiver: ArchiverHealth | None = None,
 ) -> MonitorView:
     """Everything the dashboard shows, read from the app's own state.
 
@@ -352,7 +359,7 @@ def collect(
     ranked = [_monitor_row(info, now) for info in infos]
     entries = hmi.logbook.entries()[-LOG_SHOWN:] if log else []
     return MonitorView(
-        overview=_overview(hmi, now, active, infos, loop_lag),
+        overview=_overview(hmi, now, active, infos, loop_lag, archiver),
         clients=[_client_row(client, now) for client in active],
         screens=_screen_rows(hmi.pages, active),
         # Stable over the hub's PV order: worst first, alphabetical within.
@@ -419,7 +426,12 @@ def _screen_rows(pages, active: list[Client]) -> list[ScreenRow]:
 
 
 def _overview(
-    hmi, now: float, active: list[Client], infos: list[MonitorInfo], loop_lag: float | None
+    hmi,
+    now: float,
+    active: list[Client],
+    infos: list[MonitorInfo],
+    loop_lag: float | None,
+    archiver: ArchiverHealth | None,
 ) -> Overview:
     screens = [client for client in active if client.kind == "screen"]
     samples = [info.sample for info in infos if info.sample is not None]
@@ -440,6 +452,29 @@ def _overview(
         warnings=hmi.logbook.counts["WARNING"],
         process=_process_facts(loop_lag),
         config=_config_facts(hmi.settings),
+        **_archiver_facts(hmi.archiver, archiver),
+    )
+
+
+async def archiver_health(hmi) -> ArchiverHealth | None:
+    """Whether the zone's archiver answers, or `None` when it has none. The
+    archiver keeps one answer for a while, so asking on every tick is cheap."""
+    return None if hmi.archiver is None else await hmi.archiver.health()
+
+
+def _archiver_facts(archiver, health: ArchiverHealth | None) -> dict[str, str]:
+    if archiver is None:
+        return dict(
+            archiver="none",
+            archiver_tone="unknown",
+            archiver_detail="zone.yaml names no archiver, so trends have no history",
+        )
+    if health is None:
+        return dict(archiver="?", archiver_tone="unknown", archiver_detail=archiver.url)
+    return dict(
+        archiver="up" if health.ok else "DOWN",
+        archiver_tone="positive-neutral" if health.ok else "error",
+        archiver_detail=f"{archiver.url}: {health.detail}",
     )
 
 
@@ -637,7 +672,7 @@ async def monitor_events(hmi, *, user: str, ip: str, user_agent: str):
         return event
 
     try:
-        view = collect(hmi, cameras=await camera_stats(hmi))
+        view = collect(hmi, cameras=await camera_stats(hmi), archiver=await archiver_health(hmi))
         seen = view.log[0].seq if view.log else 0
         last = _render_panels(hmi, view)
         yield sent(SSE.patch_signals({"_age": 0}))
@@ -664,7 +699,9 @@ async def monitor_events(hmi, *, user: str, ip: str, user_agent: str):
             yield sent(SSE.patch_signals({"_age": 0}))
 
             stats = await camera_stats(hmi)
-            panels = _render_panels(hmi, collect(hmi, loop_lag=lag, log=False, cameras=stats))
+            health = await archiver_health(hmi)
+            view = collect(hmi, loop_lag=lag, log=False, cameras=stats, archiver=health)
+            panels = _render_panels(hmi, view)
             changed = [html for panel, html in panels.items() if last.get(panel) != html]
             last = panels
             if changed:
@@ -743,7 +780,9 @@ def build_monitor_blueprint() -> Blueprint:
             backend_label=hmi.settings.backend_label,
             palette=current_palette(hmi.settings),
             user=who.user if who else None,
-            view=collect(hmi, cameras=await camera_stats(hmi)),
+            view=collect(
+                hmi, cameras=await camera_stats(hmi), archiver=await archiver_health(hmi)
+            ),
         )
         return Response(html, content_type="text/html; charset=utf-8")
 

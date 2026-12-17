@@ -412,6 +412,38 @@ class TestMacros:
             load_zone(code)
 
 
+class TestArchiver:
+    """Each zone has an archiver of its own, at an address of its own, so the
+    zone names it (OPHMI-55)."""
+
+    def test_a_zone_names_its_archiver(self, zones):
+        make_zone(zones, "01", archiver="{url: 'http://10.64.0.75:9812/archive-access/api/1.0'}")
+        make_gui(zones / "01", "a")
+
+        assert load_zone("01").archiver == "http://10.64.0.75:9812/archive-access/api/1.0"
+
+    def test_the_address_may_be_pasted_from_the_data_browser(self, zones):
+        """CS-Studio's Data Browser shows it under Archive Info as
+        `json:http://…`, which is where an engineer will copy it from."""
+        make_zone(zones, "01", archiver="{url: 'json:http://10.64.0.75:9812/archive-access/api/1.0'}")
+        make_gui(zones / "01", "a")
+
+        assert load_zone("01").archiver == "http://10.64.0.75:9812/archive-access/api/1.0"
+
+    def test_a_zone_without_one_has_none(self, zones):
+        make_zone(zones, "01")
+        make_gui(zones / "01", "a")
+
+        assert load_zone("01").archiver is None
+
+    def test_an_address_that_is_not_a_url_is_refused(self, zones):
+        make_zone(zones, "01", archiver="{url: '10.64.0.75:9812'}")
+        make_gui(zones / "01", "a")
+
+        with pytest.raises(ZoneError, match="archiver.url"):
+            load_zone("01")
+
+
 class TestRealZones:
     """The zones this repository actually ships."""
 
