@@ -1,0 +1,81 @@
+/* OPHMI-54 spike (core/spike.py): the comparison page's layout, and the trend
+ * colours both libraries draw with.
+ *
+ * The libraries draw on a canvas, which CSS cannot reach, so trends.js reads
+ * these tokens with getComputedStyle and hands them over. Alarm colours are
+ * hmi.css's own (--color-warning, --color-error, --color-invalid), which is
+ * how the goggles palette reaches the charts too.
+ *
+ * The four series hues leave out every alarm hue (amber, red, violet and the
+ * goggles' magenta). Checked with the dataviz palette validator against
+ * --color-surface-lighter: lightness band, chroma, colour-blind separation of
+ * neighbours (worst 16.3) and 3:1 contrast all pass. They move to hmi.css with
+ * the trend component, once the library is chosen. */
+.spike {
+  --trend-1: #257de0;
+  --trend-2: #008a17;
+  --trend-3: #008fa3;
+  --trend-4: #3d4fd1;
+  --trend-surface: var(--color-surface-lighter);
+  --trend-grid: var(--color-surface);
+}
+
+.spike-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem 1rem;
+  font-size: var(--hmi-font-size);
+}
+
+.spike-libraries a.mon-chip {
+  text-decoration: none;
+}
+
+.spike-error:empty {
+  display: none;
+}
+
+.spike-error {
+  font-weight: 700;
+}
+
+.spike-facts {
+  font-size: var(--hmi-font-size);
+}
+
+.spike-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(44rem, 1fr));
+  gap: 0.25rem;
+}
+
+.spike-panel {
+  min-width: 0;
+}
+
+.spike-units {
+  font-size: var(--hmi-font-size);
+  color: var(--color-surface-lighter);
+}
+
+.spike-chart {
+  height: 18rem;
+  overflow: hidden;
+  background: var(--trend-surface);
+}
+
+/* uPlot's own stylesheet sets its face, a centred legend, and a root of
+ * `width: min-content`: no width until uPlot's first commit sizes the
+ * canvas, so a legend measured before it (uplot.js `fit`) wraps into a tall
+ * column and the plot is left what remains. */
+.spike .uplot {
+  width: 100%;
+  font-family: inherit;
+}
+
+.spike .u-legend {
+  font-size: var(--hmi-font-size);
+  text-align: left;
+  padding-left: 64px;
+}

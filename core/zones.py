@@ -60,7 +60,7 @@ GUI_FILE = "gui.yaml"
 #: Paths the app serves itself. A screen is a route named after its folder, so a
 #: folder with one of these names would be shadowed: in the menu, never openable.
 RESERVED_SLUGS = frozenset(
-    {"api", "health", "login", "logout", "monitor", "static", "stats"}
+    {"api", "health", "login", "logout", "monitor", "spike", "static", "stats"}
 )
 
 

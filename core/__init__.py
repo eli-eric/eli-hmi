@@ -11,6 +11,7 @@ adding a new kind of thing a screen can show is a folder under `components/`.
     auth.py         an LDAP bind, and the signed cookie that remembers it
     login.py        the sign-in page, the gate in front of every route and socket
     monitor.py      /monitor: clients, screens, cameras, CA monitors and the log, live
+    spike.py        /spike/<library>: OPHMI-54's chart-library comparison, DEV=1 only
     clients.py      the open SSE streams — who is watching what, from where
     logbook.py      recent log records for /monitor, optionally kept on disk
     server.py       start-up: resolve the zone, seed the simulator, warm the cache

@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+{% block title %}Chart spike: {{ chosen.title }} — zone {{ zone.code }}{% endblock %}
+
+{#
+  OPHMI-54's comparison page (`core.spike`). The same trends on both pages,
+  drawn by a different library: the library's own files, then its adapter,
+  then the driver both share. `defer` keeps that order and runs all three
+  after the page is parsed, so the driver finds every chart's box in place.
+#}
+
+{% block head %}
+  {% for path in chosen.styles %}
+  <link rel="stylesheet" href="{{ static(path) }}">
+  {% endfor %}
+  <link rel="stylesheet" href="{{ static('/css/spike.css') }}">
+  {% for path in chosen.scripts %}
+  <script defer src="{{ static(path) }}"></script>
+  {% endfor %}
+  <script defer src="{{ static(chosen.adapter) }}"></script>
+  <script defer src="{{ static('/js/spike/trends.js') }}"></script>
+{% endblock %}
+
+{% block content %}
+<div class="page spike" data-library="{{ library }}">
+  <div class="sticky-header">
+    <header class="page-header">
+      <h1 class="page-title">Chart spike: {{ chosen.title }}</h1>
+      <span class="page-description">OPHMI-54 — the same trends from /api/history, drawn by each candidate</span>
+      <span class="mon-chips spike-libraries" role="group" aria-label="Library">
+        {% for key, title in libraries %}
+        <a class="mon-chip" href="/spike/{{ key }}"
+           {%- if key == library %} aria-pressed="true" aria-current="page"{% endif %}>{{ title }}</a>
+        {% endfor %}
+      </span>
+      <label class="palette-select">
+        <span>Color palette</span>
+        <select data-bind="_palette"
+                data-on:change="@post('/api/palette?value=' + $_palette)"
+                aria-label="Color palette">
+          {% for value, label in palettes.items() %}
+          <option value="{{ value }}"{% if value == (palette or 'default') %} selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+    </header>
+
+    <div class="spike-bar">
+      <span class="mon-chips" role="group" aria-label="Time range">
+        <button type="button" class="mon-chip" data-range="600">10 min</button>
+        <button type="button" class="mon-chip" data-range="3600" aria-pressed="true">1 h</button>
+        <button type="button" class="mon-chip" data-range="86400">1 day</button>
+        <button type="button" class="mon-chip" data-range="604800">1 week</button>
+      </span>
+      <label class="mon-toggle">Points per trace
+        <select class="mon-filter spike-count" aria-label="Points per trace">
+          <option value="500">500</option>
+          <option value="2000" selected>2 000</option>
+          <option value="10000">10 000</option>
+        </select>
+      </label>
+      <label class="mon-toggle"><input type="checkbox" class="spike-live" checked> Live, every 2 s</label>
+      <span class="spike-error mon-chip-sm" data-tone-surface="chip" data-tone="error" role="status"></span>
+    </div>
+
+    {#- What the comparison is about. Filled in by the driver, except what the
+        server knows: the files' weight and the adapter's length. -#}
+    <dl class="mon-facts spike-facts">
+      <div><dt>Licence</dt><dd>{{ chosen.licence }}</dd></div>
+      <div><dt>Library</dt><dd>{{ '%.0f' % (weight.raw / 1024) }} KB, {{ '%.0f' % (weight.gzip / 1024) }} KB gzipped</dd></div>
+      <div><dt>Adapter</dt><dd>{{ adapter_lines }} lines</dd></div>
+      <div title="Since the navigation started: fetching, parsing and running the library and the page's scripts">
+        <dt>Scripts ready</dt><dd data-fact="ready">…</dd></div>
+      <div title="Every trace's /api/history, in parallel"><dt>Fetch</dt><dd data-fact="fetch">…</dd></div>
+      <div title="Every chart's setData until drawn, one after another"><dt>Draw</dt><dd data-fact="draw">…</dd></div>
+      <div title="The same, for each live tick: last, and the mean since live was turned on"><dt>Live redraw</dt><dd data-fact="update">–</dd></div>
+      <div title="The zoomed range asked of the archiver again, at the chosen points per trace"><dt>Zoom detail</dt><dd data-fact="zoom">none</dd></div>
+      <div title="Drawn now, the zoom's detail included"><dt>Points</dt><dd data-fact="points">…</dd></div>
+      <div title="performance.memory, Chromium only"><dt>JS heap</dt><dd data-fact="heap">…</dd></div>
+    </dl>
+  </div>
+
+  <div class="spike-grid">
+    {% for chart in charts %}
+    <section class="panel spike-panel" aria-label="{{ chart.title }}">
+      <header class="panel-header">
+        <h2 class="panel-title">{{ chart.title }}</h2>
+        <span class="spike-units">{{ chart.units }}</span>
+      </header>
+      <div class="spike-chart" data-chart="{{ chart.id }}"></div>
+    </section>
+    {% endfor %}
+  </div>
+
+  <script type="application/json" id="spike-config">{{ config }}</script>
+</div>
+{% endblock %}

@@ -321,6 +321,12 @@ def create_app(settings: Settings | None = None) -> Quart:
     app.register_blueprint(build_login_blueprint(home=app.hmi.home))
     app.register_blueprint(build_blueprint(pages, home=app.hmi.home))
     app.register_blueprint(build_monitor_blueprint())
+    if settings.dev:
+        # OPHMI-54's chart-library comparison: a developer's page, never a
+        # station's, and gone once the choice is made.
+        from core.spike import build_spike_blueprint
+
+        app.register_blueprint(build_spike_blueprint())
     if settings.tls and settings.tls_port != settings.port:
         # Before the gate, so a bookmark goes straight to HTTPS rather than to
         # a sign-in form served in clear.

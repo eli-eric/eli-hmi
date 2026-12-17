@@ -37,6 +37,7 @@
   <meta name="hmi-camera-socket" content="{{ camera_socket }}">
   <script type="module" src="{{ static('/js/cameras.js') }}"></script>
   {% endif %}
+  {% block head %}{% endblock %}
 </head>
 <body>
   <div class="layout">
