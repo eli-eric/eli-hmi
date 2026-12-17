@@ -6,6 +6,7 @@ See `tests/test_camera_sim.py` for why that matters.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import functools
 import threading
 import time
@@ -35,6 +36,17 @@ HOT_PIXEL_DENSITY = 50_000
 MIN_HOT_PIXELS = 5
 #: Margin of the shared noise banks; each frame reads them at a random offset.
 BANK_MARGIN = 64
+#: (width, height) of a camera that reports its own size, which without an IOC
+#: nothing does: 4:3, the shape its tile holds until a frame arrives.
+SIZE = (1024, 768)
+
+
+def sized(spec: CameraSpec) -> CameraSpec:
+    """The camera as the simulator draws it: at its declared size, or at
+    `SIZE` when it reports its own."""
+    if not spec.live_size:
+        return spec
+    return dataclasses.replace(spec, width=SIZE[0], height=SIZE[1])
 
 
 class BeamSimulator:
@@ -54,7 +66,7 @@ class BeamSimulator:
     """
 
     def __init__(self, spec: CameraSpec, seed: int | None = 1):
-        self.spec = spec
+        self.spec = spec = sized(spec)
         self._rng = np.random.default_rng(seed)
         character = np.random.default_rng(zlib.crc32(spec.pv.encode()))
         short = min(spec.width, spec.height)

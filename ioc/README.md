@@ -16,7 +16,7 @@ over to real ones.
 
 ```bash
 uv sync --extra epics --extra ioc            # pythonSoftIOC: EPICS base as a wheel
-uv run python ioc/generate.py                # db + the TESTZ-IOC zone
+uv run python ioc/generate.py                # db + the DEV-IOC zone
 make ioc                                     # the IOC, on CA port 5064
 ```
 
@@ -33,7 +33,10 @@ limit fields, and pressing a button runs a `seq` record inside the IOC.
 The one exception is cameras. No database record can invent an image, so
 `make ioc` passes `--zone`, and each camera the zone shows gets a `waveform`
 record (USHORT, width × height) that the beam simulator from
-[`../cameras/`](../cameras/README.md) feeds at the camera's rate. `make ioc-verify`
+[`../cameras/`](../cameras/README.md) feeds at the camera's rate. An
+areaDetector camera declared without a size is served at 1024 × 768, with the
+`ArraySize*_RBV`, `NDimensions_RBV` and `ColorMode_RBV` records its plugin
+would have. `make ioc-verify`
 checks that every camera serves a whole image at its rate, and that the IOC honours
 the `dec` channel filter the gateway uses with `filters: true`. The stock
 `softIoc` in the Dockerfile runs no Python, so it serves no cameras.
@@ -155,7 +158,7 @@ base-7.0.8.tar.gz         EPICS base source, for the Dockerfile
 ## After editing a screen
 
 ```bash
-uv run python ioc/generate.py --zone TESTZ
+uv run python ioc/generate.py --zone DEV
 make test          # test_ioc_db.py fails if the committed db is stale
 ```
 

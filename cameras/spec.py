@@ -18,6 +18,9 @@ from typing import Literal
 import numpy as np
 
 BeamProfile = Literal["gaussian", "flattop"]
+#: How the waveform carries the image: `raw` pixels, row-major, one per
+#: element; or `png`, the bytes of a PNG file, one per element.
+WaveformEncoding = Literal["raw", "png"]
 
 
 @dataclass(frozen=True)
@@ -46,8 +49,10 @@ class CameraSpec:
 
     #: The waveform PV. Also the camera's identity everywhere.
     pv: str
-    width: int
-    height: int
+    #: The image's size in pixels, or `None` for both: the size is then read
+    #: from what the camera sends, frame by frame (`live_size`).
+    width: int | None = None
+    height: int | None = None
     #: Significant bits per pixel. Pixels arrive as 16-bit words; a 12-bit
     #: sensor saturates at 4095, and that is what "saturated" means here.
     bits: int = 12
@@ -59,7 +64,16 @@ class CameraSpec:
     #: The IOC runs EPICS base >= 7.0.3, so the gateway may ask it to decimate
     #: with a server-side channel filter instead of pulling every frame.
     filters: bool = False
+    #: What the waveform holds: raw pixels, or a PNG file the gateway decodes.
+    encoding: WaveformEncoding = "raw"
     sim: SimBeam = field(default_factory=SimBeam)
+
+    @property
+    def live_size(self) -> bool:
+        """The image's size comes from the camera, not the screen: a PNG's
+        own header, or an areaDetector plugin's size records
+        (`cameras.areadetector`)."""
+        return self.width is None
 
     @property
     def max_value(self) -> int:
@@ -68,17 +82,19 @@ class CameraSpec:
 
     @property
     def pixels(self) -> int:
+        """Pixels per frame. Only for a camera with a declared size."""
         return self.width * self.height
 
     @property
     def nbytes(self) -> int:
-        """Bytes per frame on the wire (16-bit words)."""
+        """Bytes per frame on the wire (16-bit words). Only for a camera with
+        a declared size."""
         return self.pixels * np.dtype(np.uint16).itemsize
 
     @property
-    def geometry(self) -> tuple[int, int, int]:
+    def geometry(self) -> tuple[int, int, int, str]:
         """What two declarations of one camera must agree on."""
-        return (self.width, self.height, self.bits)
+        return (self.width, self.height, self.bits, self.encoding)
 
 
 @dataclass(frozen=True, eq=False)
@@ -94,6 +110,14 @@ class Frame:
     error: str | None = None
     #: The source lost the PV, as opposed to delivering something unusable.
     disconnected: bool = False
+    #: The image as the waveform carried it (a PNG file), not yet decoded.
+    #: The hub decodes it on its encode pool, and only when a viewer is due
+    #: the frame; until then `pixels` is None.
+    encoded: bytes | None = None
+    #: Bits per pixel of the file `pixels` was decoded from (8 or 16), or
+    #: `None` for raw pixels. What the camera really sends, whatever its
+    #: `bits` claims.
+    depth: int | None = None
 
     @property
     def ok(self) -> bool:

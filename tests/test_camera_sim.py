@@ -33,6 +33,16 @@ class TestFrame:
         assert frame.max() > background + 0.3 * spec.max_value
         assert frame.max() <= spec.max_value
 
+    def test_a_camera_reporting_its_own_size_is_drawn_at_a_common_sensor_size(self):
+        """Without an IOC there is nothing to report a size, so the simulator
+        picks one: 4:3, the shape the tile holds until a frame arrives."""
+        spec = camera(pv="SIM:CAM2:image1:ArrayData", width=None, height=None)
+
+        frame = BeamSimulator(spec, seed=1).next()
+
+        assert frame.shape == (768, 1024)
+        assert frame.max() > np.median(frame) + 0.3 * spec.max_value
+
 
 def beam(frame: np.ndarray) -> np.ndarray:
     """The frame with its background taken off, as floats."""

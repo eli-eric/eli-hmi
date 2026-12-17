@@ -34,13 +34,13 @@ from concurrent.futures import Executor, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
+from cameras.badframes import SUMMARY_SECONDS, BadFrameLog
 from cameras.channels import channel_for
+from cameras.decode import decode_frame, describe
 from cameras.encode import encode_lossless, encode_tile, frame_stats
 from cameras.protocol import SCALES, Encoding, FrameHeader, Status
 from cameras.source import FrameSource
 from cameras.spec import CameraSpec, Frame
-
-logger = logging.getLogger(__name__)
 
 #: A viewer wanting 10 fps from a 10 fps camera must get every frame, although
 #: frames never arrive exactly 100 ms apart. A frame is due once this fraction
@@ -70,10 +70,11 @@ class Delivery:
     payload: bytes
 
 
-def choose_factor(spec: CameraSpec, px: int) -> int:
-    """The largest downscale whose image is still at least `px` wide."""
+def choose_factor(width: int, px: int) -> int:
+    """The largest downscale of a `width`-pixel frame whose image is still at
+    least `px` wide."""
     for factor in sorted(SCALES, reverse=True):
-        if spec.width // factor >= px:
+        if width // factor >= px:
             return factor
     return 1
 
@@ -143,6 +144,8 @@ class _Camera:
     pump: asyncio.Task | None = None
     latest: Frame | None = None
     fresh: asyncio.Event = field(default_factory=asyncio.Event)
+    #: What its PNGs really are has been logged since it opened.
+    described: bool = False
     frames_in: int = 0
     encodes: int = 0
     #: Frames and bytes handed to viewers, and frames replaced before sending.
@@ -174,8 +177,10 @@ class CameraHub:
         source: FrameSource,
         *,
         executor: Executor | None = None,
+        summary_every: float = SUMMARY_SECONDS,
     ):
         self._source = source
+        self._bad_frames = BadFrameLog(summary_every=summary_every)
         self._cameras = {
             pv: _Camera(spec=spec, index=index) for index, (pv, spec) in enumerate(cameras.items())
         }
@@ -281,11 +286,15 @@ class CameraHub:
             camera.pump = None
         camera.latest = None
         camera.fresh.clear()
+        camera.described = False
+        self._bad_frames.forget(camera.spec.pv)
 
     def _on_frame(self, camera: _Camera, frame: Frame) -> None:
         camera.latest = frame
         camera.frames_in += 1
-        if frame.pixels is not None:
+        if frame.encoded is not None:
+            camera.bytes_in += len(frame.encoded)
+        elif frame.pixels is not None:
             camera.bytes_in += frame.pixels.nbytes
         camera.arrivals.append(time.monotonic())
         camera.fresh.set()
@@ -295,8 +304,10 @@ class CameraHub:
         scale. A frame that arrives while the previous one is still encoding
         simply replaces it in `latest`: the pump never falls behind.
 
-        A frame that fails costs that frame and a log line, never the pump: a
-        dead pump would freeze the tile for the rest of the shift."""
+        A frame that fails costs that frame, never the pump: a dead pump would
+        freeze the tile for the rest of the shift. It is logged through
+        `BadFrameLog`, so a camera failing every frame logs one traceback,
+        not ten a second."""
         loop = asyncio.get_running_loop()
         while True:
             await camera.fresh.wait()
@@ -308,32 +319,45 @@ class CameraHub:
                 await self._serve(camera, frame, loop)
             except asyncio.CancelledError:
                 raise
-            except Exception:  # noqa: BLE001 - see the docstring
-                logger.exception("camera %s: frame %d not served", camera.spec.pv, frame.seq)
+            except Exception as error:  # noqa: BLE001 - see the docstring
+                self._bad_frames.bad(
+                    camera.spec.pv, f"frame {frame.seq} not served: {error!r}",
+                    level=logging.ERROR, exc_info=True,
+                )
 
     async def _serve(self, camera: _Camera, frame: Frame, loop: asyncio.AbstractEventLoop) -> None:
         spec = camera.spec
         now = loop.time()
-        #: (factor, lossless) -> viewers: one encode per distinct pair.
-        due: dict[tuple[int, bool], list[Viewer]] = {}
-        for viewer, want in list(camera.viewers.items()):
-            if viewer._is_due(spec.pv, want, now):
-                due.setdefault((choose_factor(spec, want.px), want.lossless), []).append(viewer)
+        due = [(viewer, want) for viewer, want in list(camera.viewers.items())
+               if viewer._is_due(spec.pv, want, now)]
         if not due:
             return
+        if frame.encoded is not None:
+            frame = await loop.run_in_executor(self._executor, decode_frame, spec, frame)
+            if frame.ok and not camera.described:
+                camera.described = True
+                describe(spec, frame)
         if not frame.ok:
+            if not frame.disconnected:
+                self._bad_frames.bad(spec.pv, frame.error or "no image")
             # No image to send, but the tile must say why it stopped.
             status = Status.DISCONNECTED if frame.disconnected else Status.BAD_FRAME
             header = FrameHeader(
                 camera=camera.index, seq=frame.seq, timestamp=frame.timestamp,
                 width=0, height=0, factor=0, status=status,
             )
-            for viewers in due.values():
-                for viewer in viewers:
-                    camera.offer(viewer, Delivery(pv=spec.pv, header=header, payload=b""), now)
+            for viewer, _ in due:
+                camera.offer(viewer, Delivery(pv=spec.pv, header=header, payload=b""), now)
             return
+        # Scaled from this frame's own width: a camera declared without a size
+        # can change it between two frames.
+        width = frame.pixels.shape[1]
+        #: (factor, lossless) -> viewers: one encode per distinct pair.
+        groups: dict[tuple[int, bool], list[Viewer]] = {}
+        for viewer, want in due:
+            groups.setdefault((choose_factor(width, want.px), want.lossless), []).append(viewer)
         stats = await loop.run_in_executor(self._executor, frame_stats, frame.pixels, spec)
-        for (factor, lossless), viewers in due.items():
+        for (factor, lossless), viewers in groups.items():
             started = time.perf_counter()
             if lossless:
                 work = functools.partial(encode_lossless, frame.pixels, factor=factor)
@@ -351,10 +375,13 @@ class CameraHub:
                 factor=factor,
                 status=Status.SATURATED if stats.saturated else Status.OK,
                 max_value=stats.max_value,
-                saturated=stats.saturated_permille(spec.pixels),
+                saturated=stats.saturated_permille(frame.pixels.size),
                 encoding=Encoding.LOSSLESS16 if lossless else Encoding.JPEG,
             )
             delivery = Delivery(pv=spec.pv, header=header, payload=tile.data)
             for viewer in viewers:
                 if viewer in camera.viewers:
                     camera.offer(viewer, delivery, now)
+        # Only once it has been served: a frame that decodes and then fails
+        # to encode is still a bad one.
+        self._bad_frames.good(spec.pv)
