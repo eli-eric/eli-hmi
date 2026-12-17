@@ -304,9 +304,13 @@ def _refuse(path: str, *, home: str):
     is_stream = path.endswith("/stream")
     wants_json = "application/json" in accept and "text/html" not in accept
     if request.method == "GET" and not (is_datastar or is_stream or wants_json):
-        target = safe_next(path if path != "/" else home, home)
+        # With its query: a Data Browser link names its plot there.
+        asked = path if path != "/" else home
+        query = request.query_string.decode("latin-1")
+        target = safe_next(f"{asked}?{query}" if query else asked, home)
         logger.info("no session: %s %s -> /login?next=%s", request.method, path, target)
-        return redirect(f"/login?next={target}", code=307)
+        # Quoted, so the query's own `&` stays inside `next`.
+        return redirect(f"/login?next={quote(target, safe='/:')}", code=307)
 
     if is_datastar:
         # The screen to come back to: a stream's path names it, anything else

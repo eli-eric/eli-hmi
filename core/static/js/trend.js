@@ -347,6 +347,7 @@ class TrendGroup {
     this.clock = null;
     this.frame = 0;
     this.source = null;
+    this.following = false; // a new stream is on its way
     this.colours = null;
     for (const button of ranges) {
       button.addEventListener('click', () => this.choose(Number(button.dataset.trendRange)));
@@ -364,14 +365,14 @@ class TrendGroup {
     this.charts.set(pv, chart);
     const end = now();
     chart.load(end - this.range, end);
-    this.follow();
+    this.refollow();
     return chart;
   }
 
   remove(pv) {
     this.charts.get(pv)?.destroy();
     this.charts.delete(pv);
-    this.follow();
+    this.refollow();
   }
 
   clear() {
@@ -381,6 +382,17 @@ class TrendGroup {
     this.asked++;
     clearTimeout(this.settle);
     this.follow();
+  }
+
+  // One new stream for however many charts came or went together, as a
+  // link's do when the page opens.
+  refollow() {
+    if (this.following) return;
+    this.following = true;
+    queueMicrotask(() => {
+      this.following = false;
+      this.follow();
+    });
   }
 
   choose(range) {
@@ -419,7 +431,9 @@ class TrendGroup {
     source.addEventListener('error', async () => {
       if (source !== this.source) return;
       if (source.readyState === EventSource.CLOSED && (await signedOut())) {
-        window.location.assign(`/login?next=${encodeURIComponent(window.location.pathname)}`);
+        // With the query: the Data Browser's names its plot.
+        const here = window.location.pathname + window.location.search;
+        window.location.assign(`/login?next=${encodeURIComponent(here)}`);
         return;
       }
       this.say(
@@ -533,7 +547,10 @@ class TrendDialog {
   }
 }
 
-// The Data Browser: a chart for each PV added by its exact name, stacked.
+// The Data Browser: a chart for each PV added by its exact name, stacked. The
+// page's URL holds the plot (`?pv=A&pv=B&range=24h`): the server draws a
+// link's charts, and every change is written back, so a reload or a pasted
+// link opens the same plot.
 class DataBrowser {
   constructor(root) {
     this.max = Number(root.dataset.maxPvs) || 10;
@@ -543,12 +560,26 @@ class DataBrowser {
     this.empty = root.querySelector('[data-browser-empty]');
     const form = root.querySelector('[data-browser-add]');
     this.input = form.elements.pv;
-    this.group = new TrendGroup(root, [...root.querySelectorAll('[data-trend-range]')]);
+    this.ranges = [...root.querySelectorAll('[data-trend-range]')];
+    this.group = new TrendGroup(root, this.ranges);
     form.addEventListener('submit', (event) => {
       event.preventDefault();
       this.add(this.input.value.trim());
     });
+    // After the group's own listener, which presses the button.
+    for (const button of this.ranges) button.addEventListener('click', () => this.remember());
+    for (const chart of this.list.querySelectorAll('[data-browser-shown]')) this.show(chart.dataset.browserShown, chart);
     new ResizeObserver(() => this.group.fit()).observe(this.list);
+  }
+
+  // The plot as a link, in place of the page's URL: no new history entry, so
+  // Back still leaves the page.
+  remember() {
+    const range = this.ranges.find((b) => b.getAttribute('aria-pressed') === 'true')?.dataset.browserRange;
+    // A PV name's colons are fine in a query, and far easier to read.
+    const part = (name, value) => `${name}=${encodeURIComponent(value).replace(/%3A/gi, ':')}`;
+    const query = [...[...this.group.charts.keys()].map((pv) => part('pv', pv)), range && part('range', range)];
+    window.history.replaceState(null, '', `${window.location.pathname}?${query.filter(Boolean).join('&')}`);
   }
 
   add(pv) {
@@ -564,13 +595,20 @@ class DataBrowser {
     this.message.textContent = problem;
     if (problem) return;
     const chart = this.template.content.firstElementChild.cloneNode(true);
+    chart.dataset.browserShown = pv;
     chart.querySelector('[data-browser-pv]').textContent = pv;
-    chart.querySelector('[data-browser-remove]').addEventListener('click', () => this.remove(pv, chart));
     this.list.append(chart);
+    this.show(pv, chart);
+    this.input.value = '';
+    this.remember();
+  }
+
+  // A chart's section, in the page already: its chart, and its Remove.
+  show(pv, chart) {
+    chart.querySelector('[data-browser-remove]').addEventListener('click', () => this.remove(pv, chart));
     this.group.add(pv, chart.querySelector('[data-browser-plot]'), {
       status: chart.querySelector('[data-browser-status]'),
     });
-    this.input.value = '';
     this.empty.hidden = true;
   }
 
@@ -579,6 +617,7 @@ class DataBrowser {
     chart.remove();
     this.message.textContent = '';
     this.empty.hidden = this.group.charts.size > 0;
+    this.remember();
   }
 }
 
