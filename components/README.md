@@ -149,7 +149,10 @@ the screen declares.
 - `components/templates/readouts.html` — every widget macro: `value_cell`,
   `num_cell`, `pill`, `state_pill`, `detail_list`, `state_list`, `tally_cells`,
   `pair_row`. Declare `macros = "…"` on your class to add one of your own; it is
-  searched before these.
+  searched before these. A macro that takes a `trend` argument is given the
+  PV when its widget shows one number with a history, and should draw
+  `data-trend="{{ trend }}"` on the cell (`_trend` does it), which makes a
+  double-click open that PV's trend. `value_cell` and `num_cell` do.
 - `components/templates/rows.html` — `row`, `expandable_row`, `module` (a
   section that collapses under a full-width header), `card_open`, and
   `write_controls`, which builds the cog and its contents from `actions:` and

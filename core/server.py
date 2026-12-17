@@ -188,8 +188,10 @@ def create_app(settings: Settings | None = None) -> Quart:
     # One table for the zone: a PV that one screen marks exclusive is locked
     # on every screen with a control for it.
     locks = LockTable(zone.control_units(), grace_seconds=settings.lock_grace_seconds)
-    pages = build_pages(zone, env, locks)
     backend = build_backend(settings, zone)
+    archiver = build_archiver(settings, zone, backend)
+    # A number opens its trend only where there is history to draw.
+    pages = build_pages(zone, env, locks, trends=archiver is not None)
     hub = PvHub(backend)
     # Built here rather than at serve time so an unusable LOG_DIR stops the
     # start, like a missing SESSION_SECRET; attached in `start` below.
@@ -223,7 +225,7 @@ def create_app(settings: Settings | None = None) -> Quart:
         sessions=sessions,
         logbook=logbook,
         locks=locks,
-        archiver=build_archiver(settings, zone, backend),
+        archiver=archiver,
         home=f"/{next(iter(pages))}" if pages else "/",
         write_limits={
             pv: limits

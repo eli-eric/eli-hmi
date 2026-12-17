@@ -37,6 +37,15 @@
   <meta name="hmi-camera-socket" content="{{ camera_socket }}">
   <script type="module" src="{{ static('/js/cameras.js') }}"></script>
   {% endif %}
+  {#- The other: a PV's trend is a chart, drawn by uPlot from samples
+      Datastar never sees. Only screens with a number that has a history load
+      these. uPlot is a classic script, so `defer` runs it before the module
+      that uses it. -#}
+  {% if trends | default(false) %}
+  <link rel="stylesheet" href="{{ static('/vendor/uplot-1.6.32/uPlot.min.css') }}">
+  <script defer src="{{ static('/vendor/uplot-1.6.32/uPlot.iife.min.js') }}"></script>
+  <script type="module" src="{{ static('/js/trend.js') }}"></script>
+  {% endif %}
 </head>
 <body>
   <div class="layout">

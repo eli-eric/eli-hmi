@@ -54,8 +54,10 @@
         <td>{{ client.user }}</td>
         <td>{{ client.ip }}</td>
         <td title="{{ client.user_agent }}">{{ client.browser }}</td>
-        <td><a href="/{{ client.slug }}">{{ client.slug }}</a>
-          {%- if client.kind == "monitor" %} <span class="mon-tag">dashboard</span>{% endif %}</td>
+        {#- A trend's slug is its PV, which is not a page of its own. -#}
+        <td>{% if client.kind == "trend" %}{{ client.slug }} <span class="mon-tag">trend</span>
+          {%- else %}<a href="/{{ client.slug }}">{{ client.slug }}</a>
+          {%- if client.kind == "monitor" %} <span class="mon-tag">dashboard</span>{% endif %}{% endif %}</td>
         <td>{{ client.connected_for }}</td>
         <td class="num">{{ client.events }}</td>
         <td>{{ client.last_event }}</td>

@@ -6,6 +6,7 @@
     GET  /<gui>/<key>/<view> a component's detail view, patched in its place
     GET  /api/module         one module of a register tree, when it is opened
     GET  /api/history        a PV's archived samples, as columns for a chart
+    GET  /api/trend/stream   SSE — a PV's alarm limits, then its samples as they arrive
     POST /api/write          one PV write, with the result patched back
     POST /api/lock           take, release or force control of an exclusive PV
     POST /api/hidden         which components a workstation hides; moves their control
@@ -41,7 +42,7 @@ from core.auth import Identity
 from core.clients import ClientRegistry
 from core.components import PvReader, WriteRule
 from core.epics.hub import PvHub
-from core.epics.types import PvDescription, PvId
+from core.epics.types import AlarmLimits, PvDescription, PvId, PvSample
 from core.locks import Forced, Given, LockTable, Watcher, clock_time, describe
 from core.login import client_ip
 from core.page import Page
@@ -85,6 +86,7 @@ def build_blueprint(pages: dict[str, Page], *, home: str) -> Blueprint:
     screens.add_url_rule("/api/register", "register", register_panel, methods=["GET"])
     screens.add_url_rule("/api/module", "module", module_rows, methods=["GET"])
     screens.add_url_rule("/api/history", "history", history, methods=["GET"])
+    screens.add_url_rule("/api/trend/stream", "trend", trend_feed, methods=["GET"])
     screens.add_url_rule("/api/palette", "palette", set_palette, methods=["POST"])
     screens.add_url_rule("/api/hidden", "hidden", set_hidden, methods=["POST"])
     return screens
@@ -464,6 +466,115 @@ async def history() -> Response:
             "status": [sample.status for sample in samples],
         }
     )
+
+
+async def trend_feed() -> Response:
+    """The live end of a PV's trend: its samples as the screen receives them,
+    as server-sent events, from the monitor the screen already holds.
+
+    Only for a PV whose number opens a trend (`Page.trend_pvs`): a number on
+    a screen, on a zone with an archiver. Each event is one sample, in the
+    terms of `/api/history`'s columns, so the chart appends it as it is.
+    """
+    pv = request.args.get("pv", "")
+    settings, hub, pages = state()
+    if not any(pv in page.trend_pvs for page in pages.values()):
+        return _history_error(403, f"{pv} has no trend on any screen of this zone")
+    hmi = current_app.hmi
+    who = actor()
+    response = Response(
+        _trend_events(
+            PvId(pv),
+            hub,
+            settings,
+            shutting_down=hmi.shutting_down,
+            clients=hmi.clients,
+            user=who.user if who else "-",
+            ip=client_ip(),
+            user_agent=request.headers.get("user-agent", ""),
+        ),
+        mimetype="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+    # A stream ends when the dialog closes or the server stops, not on a
+    # clock: without this Quart cuts it off after RESPONSE_TIMEOUT.
+    response.timeout = None
+    return response
+
+
+async def _trend_events(
+    pv: PvId,
+    hub: PvHub,
+    settings: Settings,
+    *,
+    shutting_down: asyncio.Event,
+    clients: ClientRegistry,
+    user: str,
+    ip: str,
+    user_agent: str,
+):
+    """The record's alarm limits, then one PV's samples, the latest first and
+    then each new one, with a keep-alive on the heartbeat. Ends when the
+    server stops, as a screen's stream does (`_wait_for_change`), and is
+    listed on `/monitor` while open.
+
+    The limits are read once, when the stream opens: a chart open for an
+    hour does not see a limit changed meanwhile, which reopening it shows.
+
+    A burst is not collected first, as a screen's stream does: a chart wants
+    every sample it can get, and one PV's are few. Samples the hub replaced
+    before this loop woke are lost, which on a chart reads as the decimation
+    it already is."""
+    subscription = await hub.subscribe([pv])
+    client = clients.open(kind="trend", slug=pv.name, user=user, ip=ip, user_agent=user_agent)
+    sent_time: float | None = None
+    try:
+        yield _limits_event((await hub.describe(pv)).alarm)
+        while not shutting_down.is_set():
+            sample = subscription.snapshot().get(pv)
+            if sample is not None and sample.timestamp != sent_time:
+                sent_time = sample.timestamp
+                client.sent()
+                yield _trend_event(sample)
+            dirty, _moved, stop_now = await _wait_for_change(
+                subscription, settings.heartbeat_seconds, shutting_down
+            )
+            if stop_now:
+                return
+            if not dirty:
+                # A comment line, which EventSource ignores: it keeps a quiet
+                # PV's stream from looking dead to anything in between.
+                yield ": keep-alive\n\n"
+    finally:
+        clients.close(client)
+        await subscription.close()
+
+
+def _trend_event(sample: PvSample) -> str:
+    """One sample as an SSE `sample` event. A value the PV cannot give
+    (disconnected, NaN, not a number) is null, which the chart draws as a gap."""
+    value = sample.value if sample.ok else None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        value = None
+    data = {
+        "time": sample.timestamp,
+        "value": _json_number(value),
+        "severity": sample.severity,
+        "status": sample.status,
+    }
+    return f"event: sample\ndata: {json.dumps(data, separators=(',', ':'))}\n\n"
+
+
+def _limits_event(limits: AlarmLimits) -> str:
+    """Where the record alarms, as an SSE `limits` event: a limit it does not
+    alarm on is null, and draws no line."""
+    data = {
+        "hihi": _json_number(limits.hihi),
+        "high": _json_number(limits.high),
+        "low": _json_number(limits.low),
+        "lolo": _json_number(limits.lolo),
+    }
+    return f"event: limits\ndata: {json.dumps(data, separators=(',', ':'))}\n\n"
 
 
 #: Without `start` and `end`, the last this many seconds: what a trend asks

@@ -62,6 +62,12 @@ def written_pvs(gui: Gui) -> frozenset[str]:
     )
 
 
+def trend_pvs(gui: Gui) -> frozenset[str]:
+    """Every PV on this screen that a component declared as a number: the ones
+    with a trend worth drawing. A state, a bit or a string has none."""
+    return frozenset(spec.name for spec in gui.all_pv_specs() if spec.kind in ("float", "int"))
+
+
 def new_tab_id() -> str:
     """A tab id for a browser that has none yet. The page offers one with
     every render; the browser keeps the first it got for as long as the tab
@@ -115,12 +121,24 @@ class _Rendered(Mapping[str, Markup]):
 class Page:
     """A renderable screen: one GUI of one zone."""
 
-    def __init__(self, zone: Zone, gui: Gui, env: Environment, locks: LockTable | None = None):
+    def __init__(
+        self,
+        zone: Zone,
+        gui: Gui,
+        env: Environment,
+        locks: LockTable | None = None,
+        *,
+        trends: bool = False,
+    ):
         self.zone = zone
         self.gui = gui
         self._env = env
         self._renderer = WidgetRenderer(env)
         self.link_banner = _Banner()
+        #: The PVs whose number opens a trend when double-clicked: the ones
+        #: the components declared as numbers. Empty on a zone without an
+        #: archiver (`trends` false), which has no history to draw.
+        self.trend_pvs: frozenset[str] = trend_pvs(gui) if trends else frozenset()
         #: Shared by every screen of the app (`core.server`), so a lock taken
         #: here shows on any screen with a control for the same PV. A page
         #: built on its own gets a table of its own, with every PV free.
@@ -313,7 +331,16 @@ class Page:
     # ---------------------------------------------------------------- rendering
 
     def render_widget(self, widget: Any, reader: PvReader) -> Markup:
-        return self._renderer.render(widget, reader)
+        return self._renderer.render(widget, reader, trend=self._trend_of(widget))
+
+    def _trend_of(self, widget: Any) -> str | None:
+        """The PV a widget's trend shows: its one PV, if that is a number with
+        a history. Decided by what the PV is, never by its latest reading, so
+        every patch of the cell carries the same answer as the first paint."""
+        pvs = getattr(widget, "pvs", ())
+        if len(pvs) == 1 and pvs[0].name in self.trend_pvs:
+            return pvs[0].name
+        return None
 
     def render_component(self, component: Component, reader: PvReader) -> Markup:
         """A component's own template, with its widgets already rendered.
@@ -435,6 +462,7 @@ class Page:
             palettes=PALETTES,
             user=user,
             camera_socket=self.camera_socket(camera_gateway),
+            trends=bool(self.trend_pvs),
         )
 
     def render_view(self, reader: PvReader) -> str:
@@ -568,7 +596,9 @@ def describe_on_reconnect(hub: Any, pages: dict[str, "Page"]) -> None:
     hub.on_reconnect = reconnected
 
 
-def build_pages(zone: Zone, env: Environment, locks: LockTable | None = None) -> dict[str, Page]:
+def build_pages(
+    zone: Zone, env: Environment, locks: LockTable | None = None, *, trends: bool = False
+) -> dict[str, Page]:
     """One `Page` per GUI in the zone, plus one per component detail view,
     all sharing one lock table.
 
@@ -578,14 +608,19 @@ def build_pages(zone: Zone, env: Environment, locks: LockTable | None = None) ->
     patched into the screen in its component's place (`Page.render_view`).
     It is not in the menu: the menu is the zone's folder listing, and a
     detail view is reached from the component that owns it.
+
+    `trends` is whether the zone has an archiver: only then does a number
+    open its trend.
     """
     locks = locks if locks is not None else LockTable(zone.control_units())
-    pages = {gui.slug: Page(zone, gui, env, locks) for gui in zone.guis}
+    pages = {gui.slug: Page(zone, gui, env, locks, trends=trends) for gui in zone.guis}
     for gui in zone.guis:
         for component in gui.walk():
             for detail in component.details():
                 slug = detail_slug(gui, component, detail)
-                pages[slug] = Page(zone, _detail_gui(gui, slug, component, detail), env, locks)
+                pages[slug] = Page(
+                    zone, _detail_gui(gui, slug, component, detail), env, locks, trends=trends
+                )
     return pages
 
 
