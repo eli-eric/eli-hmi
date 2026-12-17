@@ -92,21 +92,28 @@ def ensure_self_signed(path: Path, names: Sequence[str], *, days: int = DAYS) ->
 
 def _still_good(path: Path, names: Sequence[str]) -> bool:
     """Whether the certificate at `path` is one to keep: readable, valid for
-    another `RENEW_DAYS`, and naming every one of `names`."""
+    another `RENEW_DAYS`, and naming every one of `names`.
+
+    The names are read from the whole `-text` dump rather than with
+    `-ext subjectAltName`, which LibreSSL (macOS's `openssl`) does not have.
+    Without it every check failed there, and each start replaced the
+    certificate browsers had accepted.
+    """
     done = _openssl(
         "x509", "-in", str(path), "-noout",
         "-checkend", str(RENEW_DAYS * 24 * 3600),
-        "-ext", "subjectAltName",
+        "-text",
     )
     if done.returncode != 0:
         # About to expire, or not a certificate at all.
         return False
-    # `DNS:hmi-z01, IP Address:0:0:0:0:0:0:0:1`, on the line after the
-    # extension's name.
+    # `X509v3 Subject Alternative Name:`, then on the next line
+    # `DNS:hmi-z01, IP Address:0:0:0:0:0:0:0:1`.
+    lines = done.stdout.splitlines()
     have = {
         _alt_name(*entry.strip().split(":", 1))
-        for line in done.stdout.splitlines()
-        if line.strip().startswith(("DNS:", "IP Address:"))
+        for heading, line in zip(lines, lines[1:])
+        if heading.strip().startswith("X509v3 Subject Alternative Name")
         for entry in line.split(",")
     }
     return all(_alt_name("IP Address" if _is_ip(name) else "DNS", name) in have for name in names)
