@@ -158,6 +158,7 @@ class TestTheLiveFeed:
     the monitor the screen already holds. The live end of its trend."""
 
     PRESSURE = "L4-CHW:SupplyPressure"  # drifts between 3.0 and 5.0 bar
+    SETPOINT = "L4-CHW:TempSetpoint"  # alarms on nothing
 
     async def test_it_opens_with_the_pv_s_latest_sample(self, client):
         events = await read_events(client, f"/api/trend/stream?pv={self.PRESSURE}", count=2)
@@ -167,21 +168,29 @@ class TestTheLiveFeed:
         assert sample["time"] > time.time() - 60
         assert sample["severity"] in (0, 1, 2, 3)
 
-    async def test_it_opens_with_the_record_s_alarm_limits(self, client):
-        """For the dialog's limit lines: where the record alarms, which on
-        the simulator is what the screen declared (`alarm: {low, lolo}`)."""
+    async def test_it_opens_with_what_the_record_says_about_itself(self, client):
+        """Its units and precision, for a chart that has no screen cell to read
+        them from (the Data Browser's), and where it alarms, for the limit
+        lines. On the simulator that is what the screen declared."""
         events = await read_events(client, f"/api/trend/stream?pv={self.PRESSURE}", count=2)
 
-        assert events_named(events, "limits") == [
-            {"hihi": None, "high": None, "low": 3.2, "lolo": 3.0}
+        assert events_named(events, "record") == [
+            {
+                "pv": self.PRESSURE,
+                "units": "bar",
+                "precision": 2,
+                "hihi": None,
+                "high": None,
+                "low": 3.2,
+                "lolo": 3.0,
+            }
         ]
 
     async def test_a_record_that_alarms_on_nothing_has_no_limits(self, client):
-        events = await read_events(client, "/api/trend/stream?pv=L4-CHW:TempSetpoint", count=2)
+        events = await read_events(client, f"/api/trend/stream?pv={self.SETPOINT}", count=2)
 
-        assert events_named(events, "limits") == [
-            {"hihi": None, "high": None, "low": None, "lolo": None}
-        ]
+        [record] = events_named(events, "record")
+        assert [record[limit] for limit in ("hihi", "high", "low", "lolo")] == [None] * 4
 
     async def test_it_sends_each_new_sample_as_it_arrives(self, client):
         events = await read_events(client, f"/api/trend/stream?pv={self.PRESSURE}", count=8)
@@ -190,13 +199,56 @@ class TestTheLiveFeed:
         assert len(times) >= 3, "the simulator moves it every 0.2 s"
         assert times == sorted(times)
 
-    async def test_a_pv_no_screen_shows_is_refused(self, client):
-        response = await client.get("/api/trend/stream", params={"pv": "SOMEONE:ELSES:PV"})
-        assert response.status_code == 403
+    async def test_a_pv_no_screen_shows_is_followed(self, client):
+        """The Data Browser adds a PV by its exact name (OPHMI-59). One the
+        control system doesn't have arrives as it is: no limits, and samples
+        with no value, which the chart draws as a gap."""
+        events = await read_events(client, "/api/trend/stream?pv=SOMEONE:ELSES:PV", count=2)
 
-    async def test_a_state_has_no_trend(self, client):
-        response = await client.get("/api/trend/stream", params={"pv": "L4-CHW:Mode"})
-        assert response.status_code == 403
+        assert events_named(events, "record") == [
+            {
+                "pv": "SOMEONE:ELSES:PV",
+                "units": None,
+                "precision": None,
+                "hihi": None,
+                "high": None,
+                "low": None,
+                "lolo": None,
+            }
+        ]
+        [sample] = samples_in(events)
+        assert sample["value"] is None
+
+    async def test_one_stream_carries_several_pvs_each_event_naming_its_own(self, client):
+        """The Data Browser follows all its PVs on one connection: over
+        HTTP/1.1 a browser has six per host, across all its tabs. What each
+        record says about itself comes first, then the samples."""
+        events = await read_events(
+            client, f"/api/trend/stream?pv={self.PRESSURE}&pv={self.SETPOINT}", count=4
+        )
+
+        assert [record["pv"] for record in events_named(events, "record")] == [
+            self.PRESSURE,
+            self.SETPOINT,
+        ]
+        assert {sample["pv"] for sample in samples_in(events)} == {self.PRESSURE, self.SETPOINT}
+
+    @pytest.mark.parametrize(
+        "query, says",
+        [
+            ("", "at least one PV"),
+            ("?pv=", "not a PV name"),
+            ("?pv=TWO%20WORDS", "not a PV name"),
+            ("?" + "&".join(f"pv=X:{n}" for n in range(11)), "at most 10"),
+        ],
+    )
+    async def test_a_question_it_cannot_follow_is_refused(self, client, query, says):
+        """Each PV is a monitor held open for as long as the page is, so a
+        stream follows at most ten."""
+        response = await client.get(f"/api/trend/stream{query}")
+
+        assert response.status_code == 400
+        assert says in response.json()["error"]
 
     async def test_nobody_signed_out_gets_any(self, server):
         """Behind the same gate as every screen (`core.login`)."""

@@ -40,6 +40,7 @@ from urllib.parse import urlsplit
 from quart import Quart, jsonify, redirect, request
 
 from core.auth import Authenticator, SessionCodec, config_from_env, log_startup, session_secret
+from core.browser import build_browser_blueprint
 from core.clients import ClientRegistry
 from core.epics.hub import PvHub
 from core.jinja import STATIC_ROOT, create_environment
@@ -190,8 +191,10 @@ def create_app(settings: Settings | None = None) -> Quart:
     locks = LockTable(zone.control_units(), grace_seconds=settings.lock_grace_seconds)
     backend = build_backend(settings, zone)
     archiver = build_archiver(settings, zone, backend)
-    # A number opens its trend only where there is history to draw.
+    # A number opens its trend only where there is history to draw, and so
+    # does the Data Browser: every page's header links to it only then.
     pages = build_pages(zone, env, locks, trends=archiver is not None)
+    env.globals["data_browser"] = archiver is not None
     hub = PvHub(backend)
     # Built here rather than at serve time so an unusable LOG_DIR stops the
     # start, like a missing SESSION_SECRET; attached in `start` below.
@@ -323,6 +326,7 @@ def create_app(settings: Settings | None = None) -> Quart:
     app.register_blueprint(build_login_blueprint(home=app.hmi.home))
     app.register_blueprint(build_blueprint(pages, home=app.hmi.home))
     app.register_blueprint(build_monitor_blueprint())
+    app.register_blueprint(build_browser_blueprint())
     if settings.tls and settings.tls_port != settings.port:
         # Before the gate, so a bookmark goes straight to HTTPS rather than to
         # a sign-in form served in clear.

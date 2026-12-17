@@ -507,7 +507,9 @@ ADRs. They are all in git history; this table maps each to its successor.
   station and write to it. A
   `LDAP_REQUIRE_GROUP` would need a bind-and-search instead of a simple bind.
   The same goes for `/monitor`: anyone signed in sees the other users' names
-  and addresses and the log.
+  and addresses and the log. And for the Data Browser: anyone signed in can
+  read any PV's history and live value by its name, not only what the
+  screens show.
 - **LDAPS does not verify the certificate** (`LDAP_USE_TLS=1` encrypts but
   trusts anything), as the React app's `rejectUnauthorized: false` did. Fine
   on a closed zone network, not fine over anything wider.

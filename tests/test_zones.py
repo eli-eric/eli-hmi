@@ -174,7 +174,7 @@ class TestErrors:
         with pytest.raises(ZoneError, match="zone.yaml"):
             load_zone("03")
 
-    @pytest.mark.parametrize("slug", ["monitor", "api", "login", "stats"])
+    @pytest.mark.parametrize("slug", ["monitor", "browser", "api", "login", "stats"])
     def test_a_screen_may_not_take_a_path_the_app_already_serves(self, zones, slug):
         """A folder is a route. One named like a fixed route would be shadowed
         by it — a screen that is in the menu and can never be opened."""
