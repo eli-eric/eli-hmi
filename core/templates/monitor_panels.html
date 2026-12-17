@@ -20,6 +20,8 @@
     <div><dt>Backend</dt><dd>{{ o.backend }}</dd></div>
     <div><dt>EPICS link</dt>
       <dd><span class="mon-chip-sm" data-tone-surface="chip" data-tone="{{ 'positive-neutral' if o.link_ok else 'error' }}">{{ 'up' if o.link_ok else 'DOWN' }}</span></dd></div>
+    <div><dt>Archiver</dt>
+      <dd><span class="mon-chip-sm" data-tone-surface="chip" data-tone="{{ o.archiver_tone }}" title="{{ o.archiver_detail }}">{{ o.archiver }}</span></dd></div>
     <div><dt>Up</dt><dd title="since {{ o.started }}">{{ o.uptime }}</dd></div>
     <div><dt>Screens open</dt><dd>{{ o.streams }}<span class="mon-aside">by {{ o.users }} user{{ '' if o.users == 1 else 's' }}</span></dd></div>
     <div><dt>CA monitors</dt>

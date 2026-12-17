@@ -216,6 +216,24 @@ The zone code is shown in the header of every screen, for the same reason.
 { "zone": "01", "zone_resolved_by": "hostname 'eli-hmi-z01-ws3'", … }
 ```
 
+## Where the zone's history is
+
+`archiver:` names the archiver the zone's PVs are archived in, for trends and
+history. It is the archive-access address CS-Studio's Data Browser shows under
+*Archive Info* (right-click the archive), pasted as it is:
+
+```yaml
+# zones/01/zone.yaml
+archiver:
+  url: json:http://10.64.0.75:9812/archive-access/api/1.0
+```
+
+Each zone has its own, on its own deploy VM, so there is no default. A zone
+without one still starts; `/monitor` says it has none. On the simulator the
+history is made up from each component's declared band, so `make run` has
+trends with no archiver behind it; `ARCHIVER_URL` points a station or a laptop
+at another archiver instead.
+
 ## YAML traps worth knowing
 
 YAML 1.1 reads some bare words as booleans, and control systems are full of

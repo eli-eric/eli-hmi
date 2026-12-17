@@ -137,3 +137,59 @@ class TestCamerasPanel:
         assert stats is None
         assert view.cameras == []
         assert view.camera_note == "Cameras are switched off on this station (CAMERA_GATEWAY=off)."
+
+
+class TestArchiver:
+    """Whether the zone's archiver answers — the first question when a trend
+    comes up empty (OPHMI-55)."""
+
+    URL = "http://archiver.test:9812/archive-access/api/1.0"
+
+    async def test_on_the_simulator_history_is_simulated_and_up(self):
+        from core.monitor import archiver_health
+
+        app = create_app(build_settings())
+        async with app.test_app():
+            overview = collect(app.hmi, archiver=await archiver_health(app.hmi)).overview
+
+        assert (overview.archiver, overview.archiver_tone) == ("up", "positive-neutral")
+        assert "simulator" in overview.archiver_detail
+
+    async def test_an_archiver_that_does_not_answer_is_down_and_says_where_and_why(self):
+        import httpx
+
+        from core.archiver import CpvaArchiver
+        from core.monitor import archiver_health
+
+        def refuse(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("connection refused", request=request)
+
+        app = create_app(build_settings())
+        async with app.test_app():
+            app.hmi.archiver = CpvaArchiver(self.URL, transport=httpx.MockTransport(refuse))
+            overview = collect(app.hmi, archiver=await archiver_health(app.hmi)).overview
+
+        assert (overview.archiver, overview.archiver_tone) == ("DOWN", "error")
+        assert self.URL in overview.archiver_detail
+        assert "connection refused" in overview.archiver_detail
+
+    async def test_a_zone_without_one_says_so(self):
+        from core.monitor import archiver_health
+
+        app = create_app(build_settings())
+        async with app.test_app():
+            app.hmi.archiver = None
+            overview = collect(app.hmi, archiver=await archiver_health(app.hmi)).overview
+
+        assert overview.archiver == "none"
+        assert "zone.yaml" in overview.archiver_detail
+
+    async def test_the_dashboard_shows_it(self):
+        app = create_app(build_settings())
+        async with app.test_app():
+            stream = monitor_events(app.hmi, user="test", ip="-", user_agent="")
+            events = [str(await anext(stream)) for _ in range(2)]
+            await stream.aclose()
+
+        overview = next(event for event in events if 'id="mon-overview"' in event)
+        assert "<dt>Archiver</dt>" in overview

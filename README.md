@@ -457,6 +457,7 @@ the browser, and the page never writes to the machine.
 | `LOG_DIR` | — | Keep the log book on disk here too (rotating `eli-hmi.jsonl`), so `/monitor` shows the run before a restart. Unset: memory only |
 | `CAMERA_GATEWAY` | `embedded` | Who serves camera frames: this process, a standalone gateway's URL (`https://station:8083`), or `off`. See [cameras/](cameras/README.md) |
 | `CAMERA_PORT` | `8083` | Where the standalone gateway (`python -m cameras`) listens |
+| `ARCHIVER_URL` | — | The archiver to read history from, instead of the zone's `archiver:` or the simulator's made-up history. See [zones/](zones/README.md#where-the-zones-history-is) |
 
 Channel Access reads its own environment too (`EPICS_CA_ADDR_LIST`,
 `EPICS_CA_AUTO_ADDR_LIST`); nothing here overrides it.

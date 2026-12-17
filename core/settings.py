@@ -131,6 +131,11 @@ class Settings:
     #: HMI keeps 8082; the gateway is the next port up.
     camera_port: int = 8083
 
+    #: The archiver to read history from, overriding the zone's `archiver:` and
+    #: the simulator's made-up history: for pointing a laptop on the simulator
+    #: at a real archiver. Empty: the zone's, or the simulator's.
+    archiver_url: str = ""
+
     @property
     def tls(self) -> bool:
         """Whether this process serves HTTPS."""
@@ -208,7 +213,19 @@ class Settings:
             lock_grace_seconds=_env_float("LOCK_GRACE_SECONDS", defaults.lock_grace_seconds),
             camera_gateway=_camera_gateway(os.getenv("CAMERA_GATEWAY", defaults.camera_gateway)),
             camera_port=_env_int("CAMERA_PORT", defaults.camera_port),
+            archiver_url=_archiver_url(os.getenv("ARCHIVER_URL", defaults.archiver_url)),
         )
+
+
+def _archiver_url(raw: str) -> str:
+    if not raw.strip():
+        return ""
+    from core.archiver import archive_access_url
+
+    try:
+        return archive_access_url(raw)
+    except ValueError as exc:
+        raise SettingsError(f"ARCHIVER_URL: {exc}") from exc
 
 
 def _camera_gateway(raw: str) -> str:

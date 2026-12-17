@@ -93,6 +93,15 @@ class SimSpec:
     hold_seconds: float = 10.0
     held_until: float = field(default=0.0, repr=False)
 
+    def alarm(self, value: Any) -> tuple[int, str | None]:
+        """Severity and status this PV reports at `value`: its fixed ones if
+        it has them, else whichever limit the value crossed. The live reading
+        and the simulated history (`core.archiver.sim`) both ask here."""
+        return (
+            self.severity or _limit_severity(self, value),
+            self.status or _limit_status(self, value),
+        )
+
 
 class SimBackend:
     def __init__(self, *, tick_seconds: float = 1.0, seed: int | None = None):
@@ -313,12 +322,13 @@ class SimBackend:
                 value = index
         elif pv.datatype is Datatype.ENUM_STRING or pv.datatype is Datatype.STRING:
             value = str(value)
+        severity, status = spec.alarm(value)
         return PvSample(
             name=pv.name,
             ok=True,
             value=value,
-            severity=spec.severity or _limit_severity(spec, value),
-            status=spec.status or _limit_status(spec, value),
+            severity=severity,
+            status=status,
             units=spec.units,
             timestamp=time.time(),
         )

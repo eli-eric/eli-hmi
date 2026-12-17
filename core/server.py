@@ -104,6 +104,9 @@ class Hmi:
     #: a `cameras.routes.CameraService`. `None` when a standalone gateway or
     #: nothing does; `/monitor` then asks the gateway, or says so.
     cameras: Any = field(default=None, repr=False)
+    #: The zone's archiver, for what a PV did before this process watched it
+    #: (`core.archiver`). `None` when the zone names none.
+    archiver: Any = field(default=None, repr=False)
 
 
 def build_backend(settings: Settings, zone: Zone):
@@ -129,6 +132,22 @@ def build_backend(settings: Settings, zone: Zone):
     specs = [spec for gui in zone.guis for spec in gui.all_pv_specs()]
     seed_from_specs(backend, specs)
     return backend
+
+
+def build_archiver(settings: Settings, zone: Zone, backend):
+    """Where history comes from — the archive counterpart of `build_backend`.
+
+    `ARCHIVER_URL` first, then the simulator's own history: a laptop has no
+    archiver, and the real one knows nothing of a simulated value anyway. A
+    station on EPICS reads the archiver its zone names, or has none.
+    """
+    from core.archiver import CpvaArchiver, SimArchiver
+
+    if settings.archiver_url:
+        return CpvaArchiver(settings.archiver_url)
+    if settings.epics_backend == "sim":
+        return SimArchiver(backend, tick_seconds=settings.sim_tick_seconds)
+    return CpvaArchiver(zone.archiver) if zone.archiver else None
 
 
 def build_frame_source(settings: Settings, cameras):
@@ -170,7 +189,8 @@ def create_app(settings: Settings | None = None) -> Quart:
     # on every screen with a control for it.
     locks = LockTable(zone.control_units(), grace_seconds=settings.lock_grace_seconds)
     pages = build_pages(zone, env, locks)
-    hub = PvHub(build_backend(settings, zone))
+    backend = build_backend(settings, zone)
+    hub = PvHub(backend)
     # Built here rather than at serve time so an unusable LOG_DIR stops the
     # start, like a missing SESSION_SECRET; attached in `start` below.
     logbook = LogBook(directory=settings.log_dir or None)
@@ -203,6 +223,7 @@ def create_app(settings: Settings | None = None) -> Quart:
         sessions=sessions,
         logbook=logbook,
         locks=locks,
+        archiver=build_archiver(settings, zone, backend),
         home=f"/{next(iter(pages))}" if pages else "/",
         write_limits={
             pv: limits
@@ -291,6 +312,8 @@ def create_app(settings: Settings | None = None) -> Quart:
         await hub.stop()
         if app.cameras is not None:
             await app.cameras.hub.stop()
+        if app.hmi.archiver is not None:
+            await app.hmi.archiver.aclose()
         # Last, for the same reason — and so a test run, which builds an app
         # per module, does not leave a handler per app on the root logger.
         app.hmi.logbook.detach()
