@@ -129,7 +129,10 @@ class WidgetRenderer:
             self._modules[template] = module
         return module
 
-    def render(self, widget: Any, reader: Any) -> Markup:
+    def render(self, widget: Any, reader: Any, **extra: Any) -> Markup:
+        """`extra` is what the page knows about a widget and the component
+        does not (`trend`). Each item goes only to a macro that names it as
+        an argument; a macro that doesn't never draws that part."""
         template, name = widget.macro
         macro = getattr(self._macros(template), name, None)
         if macro is None and template != "readouts.html":
@@ -141,4 +144,9 @@ class WidgetRenderer:
                 f"widget {widget.id} wants macro {name!r}, which is defined "
                 f"neither in {template} nor in readouts.html"
             )
-        return Markup(macro(id=widget.id, show=widget.show, **widget.build(reader)))
+        given = {
+            key: value
+            for key, value in extra.items()
+            if value is not None and key in macro.arguments
+        }
+        return Markup(macro(id=widget.id, show=widget.show, **widget.build(reader), **given))

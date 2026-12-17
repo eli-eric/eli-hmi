@@ -42,6 +42,12 @@
 {%- if show %} data-show="{{ show }}" style="display:none"{% endif -%}
 {%- endmacro -%}
 
+{#- The PV a double-click on this cell opens the trend of (`trend.js`), given
+    by the page to a cell showing one number with a history (`Page._trend_of`). -#}
+{%- macro _trend(trend) -%}
+{%- if trend %} data-trend="{{ trend }}"{% endif -%}
+{%- endmacro -%}
+
 {#- The text of one reading. A placeholder (`<>`, PV INV, PV DSC) keeps the
     weight and ink of a real value — a value must not change weight because its
     PV went bad — and never carries a unit, which would decorate a non-value. -#}
@@ -76,14 +82,14 @@ EPICS link down — values shown are last-known and may be stale.
 {#- The standard bordered value cell of a data row. The cell is the tone
     surface, so an alarmed reading fills the whole cell rather than drawing a
     box around its own text. -#}
-{%- macro value_cell(id, show, readout) -%}
-<span id="{{ id }}" class="value" data-tone-surface="cell"{{ _show(show) }}>{{ _inner(readout) }}</span>
+{%- macro value_cell(id, show, readout, trend=none) -%}
+<span id="{{ id }}" class="value" data-tone-surface="cell"{{ _trend(trend) }}{{ _show(show) }}>{{ _inner(readout) }}</span>
 {%- endmacro -%}
 
 {#- A grid cell: same surface, centred geometry, ~3.9rem wide. For a table of
     numbers where the column header carries the unit. -#}
-{%- macro num_cell(id, show, readout) -%}
-<span id="{{ id }}" class="num-cell" data-tone-surface="cell"{{ _show(show) }}>{{ _inner(readout) }}</span>
+{%- macro num_cell(id, show, readout, trend=none) -%}
+<span id="{{ id }}" class="num-cell" data-tone-surface="cell"{{ _trend(trend) }}{{ _show(show) }}>{{ _inner(readout) }}</span>
 {%- endmacro -%}
 
 {#- A standalone status chip that carries its own chrome. -#}

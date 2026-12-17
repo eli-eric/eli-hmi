@@ -234,6 +234,11 @@ history is made up from each component's declared band, so `make run` has
 trends with no archiver behind it; `ARCHIVER_URL` points a station or a laptop
 at another archiver instead.
 
+With an archiver, double-clicking a number on any screen opens its trend: the
+chosen range from the archiver, then the live values as they arrive. Nothing
+in a screen's YAML turns it on. Without an archiver, numbers don't open a
+trend.
+
 ## YAML traps worth knowing
 
 YAML 1.1 reads some bare words as booleans, and control systems are full of

@@ -256,16 +256,21 @@ class TestPage:
         referenced = set(re.findall(r"\$([A-Za-z_][A-Za-z0-9_]*)", body))
         assert referenced - declared == set()
 
-    async def test_ships_exactly_one_script(self, client):
-        # The reason this rewrite exists: no bundler, no hydration.
+    async def test_ships_datastar_and_only_the_trend_scripts_besides(self, client):
+        # The reason this rewrite exists: no bundler, no hydration. A screen
+        # with a number that has a history also ships the chart library and
+        # the trend dialog's script (`tests/test_trends.py`), and nothing else.
         body = (await client.get("/l4-opcpa")).text
-        assert body.count("<script") == 1
-        assert "datastar.js" in body
+        assert re.findall(r'<script[^>]* src="([^"?]+)', body) == [
+            "/static/vendor/datastar.js",
+            "/static/vendor/uplot-1.6.32/uPlot.iife.min.js",
+            "/static/js/trend.js",
+        ]
 
     async def test_a_camera_screen_also_ships_the_camera_script(self, client):
         """A camera tile is the one thing Datastar cannot draw: frames arrive
         as binary on a WebSocket. The script comes only with screens that have
-        a camera; every other screen keeps exactly one (above)."""
+        a camera. The camera screen has no number to trend (above)."""
         body = (await client.get("/cameras")).text
         assert body.count("<script") == 2
         assert re.search(r'<script type="module" src="/static/js/cameras\.js\?v=\w+"', body)

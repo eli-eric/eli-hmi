@@ -17,7 +17,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Literal
 
-ClientKind = Literal["screen", "monitor"]
+#: A screen's stream, the dashboard's, or one PV's trend (`/api/trend/stream`).
+ClientKind = Literal["screen", "monitor", "trend"]
 
 
 @dataclass(eq=False)

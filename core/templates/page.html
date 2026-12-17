@@ -88,5 +88,6 @@
     {% for component in components %}{{ component }}{% endfor %}
   </div>
   {% if camera_socket %}{% include "camera_focus.html" %}{% endif %}
+  {% if trends %}{% include "trend_dialog.html" %}{% endif %}
 </div>
 {% endblock %}

@@ -63,7 +63,7 @@ All from the repo root:
   - `CameraHub` opens a source (aioca or the beam simulator) when a camera's first viewer arrives and closes it when the last one leaves. It encodes once per (camera, scale) on a thread pool, and delivers to per-viewer latest-wins slots.
   - With `filters: true` it monitors `PV.{"dec":{"n":k}}` so the IOC decimates (`cameras/channels.py`).
   - A camera may leave out `width`/`height` when it says its own size: a PNG's header, or an areaDetector plugin's `…ArrayData`, whose `ArraySize*_RBV`/`NDimensions_RBV`/`ColorMode_RBV` the source monitors beside it (`cameras/areadetector.py`). Frames then change size freely: the hub scales and measures each one on its own, and `cameras.js` reshapes the tile.
-  - Pages get `core/static/js/cameras.js`, the only script besides Datastar, and only on screens with a camera. It opens one WebSocket (`/api/cameras/ws`), sends the full `view` of what is on screen, and draws onto canvases.
+  - Pages get `core/static/js/cameras.js` only on screens with a camera. Besides Datastar, the only other scripts are the trend dialog's (below). It opens one WebSocket (`/api/cameras/ws`), sends the full `view` of what is on screen, and draws onto canvases.
   - The socket is gated by `install_socket_gate` in `core/login.py`: the session cookie plus a same-host `Origin`. Quart's `before_request` gate does not see WebSockets.
   - A browser hides why a handshake failed, so after a failed one `cameras.js` asks the HMI's `GET /api/session` and goes to the login form on a 401.
   - Status tones come from `camera_tone()` in `core/render/severity.py`, sent in the hello message.
@@ -73,6 +73,12 @@ All from the repo root:
   - `build_archiver` in `core/server.py` picks: `ARCHIVER_URL`, else `SimArchiver` on the simulator (history from the `SimSpec`, a pure function of PV and time), else the zone's `archiver: url:`, else `None`.
   - `/monitor` shows `health()`, which each archiver caches for 30 s.
   - `GET /api/history?pv=&start=&end=&count=` (`core/routes.py`) gives a chart the samples as JSON columns (`time`, `value`, `minimum`, `maximum`, `severity`, `status`; seconds; NaN as null). Only PVs some screen of the zone shows (403 otherwise). Defaults: the last hour, 1000 points, at most 10 000. 404 not archived, 502 archiver down, 503 none configured.
+- **Trends** (OPHMI-56): double-clicking a number opens its trend in a dialog, drawn by uPlot (vendored, `core/static/vendor/uplot-1.6.32/`). uPlot is the HMI's one chart library (chosen in OPHMI-54).
+  - Only on a zone with an archiver: `create_app` passes `trends=archiver is not None` to `build_pages`. `Page.trend_pvs` is then every PV a component declared `float` or `int` in `pv_specs()`.
+  - `Page.render_widget` gives a widget whose one PV is among them `trend=<pv>`. `WidgetRenderer` passes it only to a macro that takes a `trend` argument (`value_cell`, `num_cell`), which draws `data-trend` on the cell. It is the same in every patch, because it depends on the PV and not on the reading.
+  - A screen with any such cell gets `trend_dialog.html`, uPlot and `core/static/js/trend.js`. The script listens for double-clicks on the document, so a patched or late-arriving cell works. It draws `/api/history` for the chosen range, then appends `GET /api/trend/stream?pv=` (SSE `sample` events in the history's terms, from the hub's monitor), and closes the stream when the dialog closes.
+  - The stream is refused (403) for a PV without a trend. While open it is listed on `/monitor` as a `trend` client. On the simulator the history (`SimArchiver`) and the live values (the sim backend) are different simulations, so the line jumps where they meet.
+  - Line colours are `--trend-1…4` in `hmi.css`, which leave out every alarm hue. Alarm shading uses the tone colours, so the goggles palette reaches it.
 - **Diagnostics (`/monitor`):** this page reads state and keeps none of its own.
   - `PvHub.monitors()` gives the refcount, latest sample and update count for each monitor.
   - `core/clients.py`'s `ClientRegistry` lists the open SSE streams. `_stream_events` opens and closes an entry.
