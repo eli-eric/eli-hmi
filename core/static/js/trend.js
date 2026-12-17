@@ -14,11 +14,25 @@
 // arrive; once it settles, the archiver is asked for that stretch at full
 // detail. A double-click on the chart goes back to the whole range, following
 // now. Closing the dialog closes the stream.
+//
+// The stream opens with the record's alarm limits, drawn as dashed lines with
+// their names. The value axis always reaches the nearest limit on each side,
+// so the chart shows how far the value is from alarming. A limit beyond that
+// is drawn only when the data comes near it.
 
 // How long a zoom has to stay put before its detail is asked for: a wheel
 // zoom is a burst of small ones.
 const ZOOM_SETTLE_MS = 250;
 const TONES = { 1: 'minor', 2: 'major', 3: 'invalid' };
+// The record's alarm limits: the name drawn on each line, its tone, and the
+// side of the line the name goes. An outer limit's name is outside it and an
+// inner one's inside, so two limits close together keep their names apart.
+const LIMITS = {
+  hihi: ['HIHI', 'major', 'above'],
+  high: ['HIGH', 'minor', 'below'],
+  low: ['LOW', 'minor', 'above'],
+  lolo: ['LOLO', 'major', 'below'],
+};
 // uPlot's own time labels are US (11:10am, 12/17/26). Its format table: tick
 // spacing, label, then the label where the year, month, day, hour, minute or
 // second rolls over, and a mode.
@@ -79,6 +93,7 @@ class Trend {
     this.pvText.textContent = this.pv;
     this.status.textContent = '';
     this.data = empty();
+    this.limits = null;
     this.zoom = null;
     if (!this.dialog.open) this.dialog.showModal();
     // Once shown: a closed dialog's box has no size to build the chart at.
@@ -135,6 +150,10 @@ class Trend {
   follow() {
     const source = new EventSource(`/api/trend/stream?${new URLSearchParams({ pv: this.pv })}`);
     this.source = source;
+    source.addEventListener('limits', (event) => {
+      this.limits = JSON.parse(event.data);
+      this.redraw();
+    });
     source.addEventListener('sample', (event) => {
       const sample = JSON.parse(event.data);
       const { time } = this.data;
@@ -171,6 +190,7 @@ class Trend {
     return {
       line: token('--trend-1'),
       text: token('--color-text'),
+      surface: token('--trend-surface'),
       grid: token('--trend-grid'),
       minor: token('--color-warning'),
       major: token('--color-error'),
@@ -200,7 +220,7 @@ class Trend {
           { label: 'max', stroke: 'transparent', points: { show: false } },
         ],
         bands: [{ series: [3, 2], fill: translucent(theme.line, 0.25) }],
-        scales: { y: { range: (u, min, max) => uPlot.rangeNum(min ?? 0, max ?? 1, 0.1, true) } },
+        scales: { y: { range: (u, min, max) => this.valueRange(min, max) } },
         axes: [
           { ...axis, size: 44, values: TIME_LABELS },
           { ...axis, size: 64, values: (u, ticks) => ticks.map((v) => (v == null ? '' : v.toFixed(this.decimals))) },
@@ -209,6 +229,7 @@ class Trend {
         cursor: { drag: { x: true, y: false } },
         hooks: {
           drawClear: [(u) => this.shade(u)],
+          draw: [(u) => this.limitLines(u)],
           setSelect: [(u) => u.select.width > 0 && this.zoomTo(u)],
         },
       },
@@ -314,6 +335,59 @@ class Trend {
         ctx.fillRect(x0, top, Math.max(uPlot.pxRatio, x1 - x0), height);
       }
       i = j;
+    }
+    ctx.restore();
+  }
+
+  // The data's range, reaching the nearest limit on each side: the warning
+  // limit, or the alarm limit where there is none.
+  valueRange(min, max) {
+    const { hihi, high, low, lolo } = this.limits || {};
+    const values = [min, max, high ?? hihi, low ?? lolo].filter((v) => v != null && Number.isFinite(v));
+    if (!values.length) return uPlot.rangeNum(0, 1, 0.1, true);
+    return uPlot.rangeNum(Math.min(...values), Math.max(...values), 0.1, true);
+  }
+
+  // A dashed line at each limit in the plot, with its name and value, in the
+  // limit's tone. Under goggles every alarm is one colour, so the names and
+  // the dashes (long for an alarm, short for a warning) tell them apart. The
+  // name has the chart's own surface behind it, to stay readable over the trace.
+  limitLines(u) {
+    if (!this.limits) return;
+    const { ctx } = u;
+    const { left, top, width, height } = u.bbox;
+    const px = uPlot.pxRatio;
+    const size = Math.round(this.colours.fontSize * px);
+    const gap = 3 * px;
+    ctx.save();
+    ctx.font = `${size}px ${this.colours.font}`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    for (const [name, [label, tone, side]] of Object.entries(LIMITS)) {
+      const value = this.limits[name];
+      if (value == null) continue;
+      const y = Math.round(u.valToPos(value, 'y', true));
+      if (y < top || y > top + height) continue;
+      ctx.strokeStyle = this.colours[tone];
+      ctx.lineWidth = 1.5 * px;
+      ctx.setLineDash(tone === 'major' ? [8 * px, 4 * px] : [3 * px, 3 * px]);
+      ctx.beginPath();
+      ctx.moveTo(left, y);
+      ctx.lineTo(left + width, y);
+      ctx.stroke();
+
+      const text = `${label} ${value.toFixed(this.decimals)}`;
+      const box = { w: ctx.measureText(text).width + 2 * gap, h: size + gap };
+      // On its side of the line, unless that is outside the plot.
+      let above = side === 'above';
+      if (above && y - gap - box.h < top) above = false;
+      else if (!above && y + gap + box.h > top + height) above = true;
+      const y0 = above ? y - gap - box.h : y + gap;
+      const x0 = left + gap;
+      ctx.fillStyle = translucent(this.colours.surface, 0.85);
+      ctx.fillRect(x0, y0, box.w, box.h);
+      ctx.fillStyle = this.colours.text;
+      ctx.fillText(text, x0 + gap, y0 + box.h / 2);
     }
     ctx.restore();
   }

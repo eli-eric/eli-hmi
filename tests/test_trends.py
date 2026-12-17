@@ -11,12 +11,14 @@ from __future__ import annotations
 import json
 import time
 from html.parser import HTMLParser
+from types import SimpleNamespace
 
 import httpx
 import pytest
 
 from core.components import PvReader
 from core.epics import PvId, PvSample
+from core.epics.types import AlarmLimits
 from core.jinja import create_environment
 from core.page import Page
 from core.server import create_app
@@ -120,14 +122,20 @@ class TestTheDialog:
         assert "trend.js" not in html
 
 
-def samples_in(events: list[str]) -> list[dict]:
-    """The samples among a stream's events, leaving out its keep-alives."""
+def events_named(events: list[str], name: str) -> list[dict]:
+    """The data of a stream's events of one kind, leaving out its keep-alives."""
     found = []
     for event in events:
-        data = [line[len("data:"):].strip() for line in event.splitlines() if line.startswith("data:")]
-        if data:
-            found.append(json.loads("".join(data)))
+        lines = event.splitlines()
+        if f"event: {name}" not in lines:
+            continue
+        data = [line[len("data:"):].strip() for line in lines if line.startswith("data:")]
+        found.append(json.loads("".join(data)))
     return found
+
+
+def samples_in(events: list[str]) -> list[dict]:
+    return events_named(events, "sample")
 
 
 @pytest.fixture(scope="module")
@@ -152,12 +160,28 @@ class TestTheLiveFeed:
     PRESSURE = "L4-CHW:SupplyPressure"  # drifts between 3.0 and 5.0 bar
 
     async def test_it_opens_with_the_pv_s_latest_sample(self, client):
-        events = await read_events(client, f"/api/trend/stream?pv={self.PRESSURE}", count=1)
+        events = await read_events(client, f"/api/trend/stream?pv={self.PRESSURE}", count=2)
 
         [sample] = samples_in(events)
         assert 3.0 <= sample["value"] <= 5.0
         assert sample["time"] > time.time() - 60
         assert sample["severity"] in (0, 1, 2, 3)
+
+    async def test_it_opens_with_the_record_s_alarm_limits(self, client):
+        """For the dialog's limit lines: where the record alarms, which on
+        the simulator is what the screen declared (`alarm: {low, lolo}`)."""
+        events = await read_events(client, f"/api/trend/stream?pv={self.PRESSURE}", count=2)
+
+        assert events_named(events, "limits") == [
+            {"hihi": None, "high": None, "low": 3.2, "lolo": 3.0}
+        ]
+
+    async def test_a_record_that_alarms_on_nothing_has_no_limits(self, client):
+        events = await read_events(client, "/api/trend/stream?pv=L4-CHW:TempSetpoint", count=2)
+
+        assert events_named(events, "limits") == [
+            {"hihi": None, "high": None, "low": None, "lolo": None}
+        ]
 
     async def test_it_sends_each_new_sample_as_it_arrives(self, client):
         events = await read_events(client, f"/api/trend/stream?pv={self.PRESSURE}", count=8)
@@ -181,6 +205,32 @@ class TestTheLiveFeed:
                 "/api/trend/stream", params={"pv": self.PRESSURE}, headers={"Accept": "text/event-stream"}
             )
         assert response.status_code == 401
+
+
+class TestTheLimitsOnAStation:
+    """On EPICS the limits are the record's own alarm fields, read once with
+    its control fields (`FORMAT_CTRL`). A limit the record does not alarm on
+    comes as NaN, and draws no line."""
+
+    async def test_they_are_the_record_s_alarm_fields(self):
+        from core.epics.aioca_backend import _describe
+
+        class Aioca:
+            FORMAT_CTRL = "ctrl"
+
+            async def caget(self, name, **_kwargs):
+                return SimpleNamespace(
+                    upper_alarm_limit=26.5,
+                    upper_warning_limit=25.5,
+                    lower_warning_limit=float("nan"),
+                    lower_alarm_limit=float("nan"),
+                    units="degC",
+                    precision=2,
+                )
+
+        described = await _describe(Aioca(), PvId("L4-CHW-PS1225:11:T_out"), timeout=1.0)
+
+        assert described.alarm == AlarmLimits(hihi=26.5, high=25.5, low=None, lolo=None)
 
 
 class TestTheApp:

@@ -6,7 +6,7 @@
     GET  /<gui>/<key>/<view> a component's detail view, patched in its place
     GET  /api/module         one module of a register tree, when it is opened
     GET  /api/history        a PV's archived samples, as columns for a chart
-    GET  /api/trend/stream   SSE — a PV's samples as they arrive, the live end of its trend
+    GET  /api/trend/stream   SSE — a PV's alarm limits, then its samples as they arrive
     POST /api/write          one PV write, with the result patched back
     POST /api/lock           take, release or force control of an exclusive PV
     POST /api/hidden         which components a workstation hides; moves their control
@@ -42,7 +42,7 @@ from core.auth import Identity
 from core.clients import ClientRegistry
 from core.components import PvReader, WriteRule
 from core.epics.hub import PvHub
-from core.epics.types import PvDescription, PvId, PvSample
+from core.epics.types import AlarmLimits, PvDescription, PvId, PvSample
 from core.locks import Forced, Given, LockTable, Watcher, clock_time, describe
 from core.login import client_ip
 from core.page import Page
@@ -513,9 +513,13 @@ async def _trend_events(
     ip: str,
     user_agent: str,
 ):
-    """One PV's samples, the latest first and then each new one, with a
-    keep-alive on the heartbeat. Ends when the server stops, as a screen's
-    stream does (`_wait_for_change`), and is listed on `/monitor` while open.
+    """The record's alarm limits, then one PV's samples, the latest first and
+    then each new one, with a keep-alive on the heartbeat. Ends when the
+    server stops, as a screen's stream does (`_wait_for_change`), and is
+    listed on `/monitor` while open.
+
+    The limits are read once, when the stream opens: a chart open for an
+    hour does not see a limit changed meanwhile, which reopening it shows.
 
     A burst is not collected first, as a screen's stream does: a chart wants
     every sample it can get, and one PV's are few. Samples the hub replaced
@@ -525,6 +529,7 @@ async def _trend_events(
     client = clients.open(kind="trend", slug=pv.name, user=user, ip=ip, user_agent=user_agent)
     sent_time: float | None = None
     try:
+        yield _limits_event((await hub.describe(pv)).alarm)
         while not shutting_down.is_set():
             sample = subscription.snapshot().get(pv)
             if sample is not None and sample.timestamp != sent_time:
@@ -558,6 +563,18 @@ def _trend_event(sample: PvSample) -> str:
         "status": sample.status,
     }
     return f"event: sample\ndata: {json.dumps(data, separators=(',', ':'))}\n\n"
+
+
+def _limits_event(limits: AlarmLimits) -> str:
+    """Where the record alarms, as an SSE `limits` event: a limit it does not
+    alarm on is null, and draws no line."""
+    data = {
+        "hihi": _json_number(limits.hihi),
+        "high": _json_number(limits.high),
+        "low": _json_number(limits.low),
+        "lolo": _json_number(limits.lolo),
+    }
+    return f"event: limits\ndata: {json.dumps(data, separators=(',', ':'))}\n\n"
 
 
 #: Without `start` and `end`, the last this many seconds: what a trend asks

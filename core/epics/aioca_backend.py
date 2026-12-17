@@ -17,9 +17,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from typing import Any
 
-from core.epics.types import PvDescription, Datatype, MonitorCallback, PvId, PvSample
+from core.epics.types import (
+    AlarmLimits,
+    Datatype,
+    MonitorCallback,
+    PvDescription,
+    PvId,
+    PvSample,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -156,7 +164,23 @@ async def _describe(aioca_module: Any, pv: PvId, timeout: float) -> PvDescriptio
         low=getattr(value, "lower_ctrl_limit", None),
         high=getattr(value, "upper_ctrl_limit", None),
         states=enums,
+        alarm=AlarmLimits(
+            hihi=_limit(value, "upper_alarm_limit"),
+            high=_limit(value, "upper_warning_limit"),
+            low=_limit(value, "lower_warning_limit"),
+            lolo=_limit(value, "lower_alarm_limit"),
+        ),
     )
+
+
+def _limit(value: Any, field: str) -> float | None:
+    """One alarm limit of a control read. A record reports a limit it does
+    not alarm on (its severity NO_ALARM) as NaN, which is no limit at all."""
+    limit = getattr(value, field, None)
+    if limit is None:
+        return None
+    limit = float(limit)
+    return None if math.isnan(limit) else limit
 
 
 def to_sample(name: str, value: Any) -> PvSample:

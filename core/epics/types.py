@@ -99,6 +99,17 @@ MonitorCallback = Callable[[PvId, PvSample], None]
 
 
 @dataclass(frozen=True)
+class AlarmLimits:
+    """Where a record's reading turns MINOR or MAJOR: its HIHI, HIGH, LOW and
+    LOLO. None for a limit it does not alarm on."""
+
+    hihi: float | None = None
+    high: float | None = None
+    low: float | None = None
+    lolo: float | None = None
+
+
+@dataclass(frozen=True)
 class PvDescription:
     """A record's control fields: what it will accept, in its own words.
 
@@ -114,6 +125,9 @@ class PvDescription:
     high: float | None = None
     #: State names in index order, for an enum record.
     states: tuple[str, ...] = ()
+    #: Its alarm limits, which a trend draws as lines. Not `low`/`high`:
+    #: those are what it will accept, these where it alarms.
+    alarm: AlarmLimits = AlarmLimits()
 
 
 class EpicsBackend(Protocol):

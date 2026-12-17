@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Iterable, Literal
 
 from core.epics.types import (
+    AlarmLimits,
     Datatype,
     MonitorCallback,
     PvDescription,
@@ -156,6 +157,10 @@ class SimBackend:
             low=low,
             high=high,
             states=tuple(spec.enums),
+            # The limits the simulator alarms on, as a record's would be.
+            alarm=AlarmLimits(
+                hihi=spec.hihi, high=spec.high_alarm, low=spec.low_alarm, lolo=spec.lolo
+            ),
         )
 
     def spec(self, name: str) -> SimSpec | None:
