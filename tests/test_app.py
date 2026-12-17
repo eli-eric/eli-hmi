@@ -21,7 +21,7 @@ from urllib.parse import quote
 import socket
 import threading
 from contextlib import contextmanager
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
 
@@ -2257,6 +2257,27 @@ class TestAuthGate:
         response = await anonymous.get("/chillers", follow_redirects=False)
         assert response.status_code == 307
         assert response.headers["location"] == "/login?next=/chillers"
+
+    async def test_a_link_s_query_survives_the_form(self, anonymous):
+        """A Data Browser link names its plot in the query (OPHMI-57), and is
+        pasted for people who may not be signed in yet."""
+        link = "/browser?pv=L4-CHW:SupplyPressure&pv=L4-CHW:TempSetpoint&range=24h"
+
+        response = await anonymous.get(link, follow_redirects=False)
+
+        assert response.status_code == 307
+        location = urlsplit(response.headers["location"])
+        assert location.path == "/login"
+        [kept] = parse_qs(location.query)["next"]
+        assert kept == link
+        form = (await anonymous.get(response.headers["location"])).text
+        assert f'value="{html.escape(link)}"' in form
+        signed_in = await anonymous.post(
+            "/login",
+            data={"username": "test", "password": "test", "next": kept},
+            follow_redirects=False,
+        )
+        assert signed_in.headers["location"] == link
 
     async def test_a_screens_stream_sends_the_browser_to_the_form(self, anonymous):
         """What a page open past its session sees when its stream reconnects.

@@ -11,6 +11,19 @@
 {#- The menu, the form and the ranges stay in place; the charts scroll. -#}
 {% block layout_class %} layout-fixed{% endblock %}
 
+{#- One PV's chart: drawn here for each PV the link names, and copied from the
+    template below for each one added. -#}
+{% macro chart(pv="") %}
+<section class="panel browser-chart"{% if pv %} data-browser-shown="{{ pv }}"{% endif %}>
+  <div class="panel-header browser-chart-header">
+    <span class="browser-chart-pv" data-browser-pv>{{ pv }}</span>
+    <span class="browser-chart-status" data-browser-status></span>
+    <button class="browser-chart-remove" type="button" data-browser-remove>Remove</button>
+  </div>
+  <div class="browser-chart-plot" data-browser-plot></div>
+</section>
+{% endmacro %}
+
 {% block content %}
 <div class="page browser" data-browser data-max-pvs="{{ max_pvs }}">
   <div class="sticky-header">
@@ -23,28 +36,23 @@
         <button class="browser-add-button" type="submit">Add</button>
       </form>
       <div class="trend-ranges browser-ranges" role="group" aria-label="Time range">
-        <button type="button" data-trend-range="600" aria-pressed="false">10 min</button>
-        <button type="button" data-trend-range="3600" aria-pressed="true">1 h</button>
-        <button type="button" data-trend-range="86400" aria-pressed="false">24 h</button>
-        <button type="button" data-trend-range="604800" aria-pressed="false">7 d</button>
+        {%- for range in ranges %}
+        <button type="button" data-trend-range="{{ range.seconds }}" data-browser-range="{{ range.name }}"
+                aria-pressed="{{ 'true' if range == plot.range else 'false' }}">{{ range.label }}</button>
+        {%- endfor %}
       </div>
     </header>
-    <p class="browser-message" data-browser-message role="status"></p>
-    <p class="browser-empty" data-browser-empty>
+    <p class="browser-message" data-browser-message role="status">
+      {%- if plot.left_out %}Left out of this link: {{ plot.left_out | join("; ") }}.{% endif -%}
+    </p>
+    <p class="browser-empty" data-browser-empty{% if plot.pvs %} hidden{% endif %}>
       Add a PV by its exact name. Each PV gets its own chart; drag across one to
       zoom them all, and double-click to go back to the whole range.
     </p>
   </div>
-  <div class="browser-charts" data-browser-charts></div>
-  <template data-browser-chart>
-    <section class="panel browser-chart">
-      <div class="panel-header browser-chart-header">
-        <span class="browser-chart-pv" data-browser-pv></span>
-        <span class="browser-chart-status" data-browser-status></span>
-        <button class="browser-chart-remove" type="button" data-browser-remove>Remove</button>
-      </div>
-      <div class="browser-chart-plot" data-browser-plot></div>
-    </section>
-  </template>
+  <div class="browser-charts" data-browser-charts>
+    {%- for pv in plot.pvs %}{{ chart(pv) }}{% endfor %}
+  </div>
+  <template data-browser-chart>{{ chart() }}</template>
 </div>
 {% endblock %}
