@@ -48,7 +48,9 @@
   {% endif %}
 </head>
 <body>
-  <div class="layout">
+  {#- A page may name a layout of its own: `layout-fixed` keeps the menu and
+      the page's header in place while only its content scrolls. -#}
+  <div class="layout{% block layout_class %}{% endblock %}">
     {#
       The menu is the zone's folder listing: one entry per screen folder under
       `zones/<CODE>/`. It cannot disagree with what the app serves, because the

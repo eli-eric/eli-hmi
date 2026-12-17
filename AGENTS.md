@@ -85,6 +85,7 @@ All from the repo root:
   - An operator adds PVs by their exact name; each gets its own chart, stacked, sharing one time axis. No search, and the PVs are not in the URL yet.
   - `trend.js` serves both: a `TrendChart` is one PV's chart (history, live samples, band, alarm shading, limit lines), and a `TrendGroup` holds charts that share a range, a zoom, a cursor (uPlot's `cursor.sync`), the palette's colours and one stream. The dialog is a group of one chart.
   - The page is a shell: a form, the ranges and a `<template>` the script copies per chart. No Datastar signal or patch stream of its own.
+  - Charts go two to a row from 1024 px. The page sets `layout-fixed` (`base.html`'s `layout_class` block), so the window never scrolls: the menu and the page's sticky header stay, and only the charts scroll under them. Screens keep the old layout.
 - **Diagnostics (`/monitor`):** this page reads state and keeps none of its own.
   - `PvHub.monitors()` gives the refcount, latest sample and update count for each monitor.
   - `core/clients.py`'s `ClientRegistry` lists the open SSE streams. `_stream_events` opens and closes an entry.
