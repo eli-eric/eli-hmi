@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}{{ gui.title }} — zone {{ zone.code }}{% endblock %}
+
+{#
+  The Data Browser (`core.browser`). A shell: the form adds a PV by its exact
+  name, and `trend.js` draws a chart per PV from a copy of the template below,
+  stacked and sharing one time axis. Not Datastar's: no signal here, and no
+  stream of patches, only the trend charts' own feed.
+#}
+
+{% block content %}
+<div class="page browser" data-browser data-max-pvs="{{ max_pvs }}">
+  <header class="page-header browser-header">
+    <h1 class="page-title">{{ gui.title }}</h1>
+    <form class="browser-add" data-browser-add autocomplete="off">
+      <label class="browser-add-label" for="browser-pv">PV</label>
+      <input class="browser-add-input" id="browser-pv" name="pv" type="text"
+             placeholder="Exact PV name" spellcheck="false" required maxlength="256">
+      <button class="browser-add-button" type="submit">Add</button>
+    </form>
+    <div class="trend-ranges browser-ranges" role="group" aria-label="Time range">
+      <button type="button" data-trend-range="600" aria-pressed="false">10 min</button>
+      <button type="button" data-trend-range="3600" aria-pressed="true">1 h</button>
+      <button type="button" data-trend-range="86400" aria-pressed="false">24 h</button>
+      <button type="button" data-trend-range="604800" aria-pressed="false">7 d</button>
+    </div>
+  </header>
+  <p class="browser-message" data-browser-message role="status"></p>
+  <p class="browser-empty" data-browser-empty>
+    Add a PV by its exact name. Each PV gets its own chart; drag across one to
+    zoom them all, and double-click to go back to the whole range.
+  </p>
+  <div class="browser-charts" data-browser-charts></div>
+  <template data-browser-chart>
+    <section class="panel browser-chart">
+      <div class="panel-header browser-chart-header">
+        <span class="browser-chart-pv" data-browser-pv></span>
+        <span class="browser-chart-status" data-browser-status></span>
+        <button class="browser-chart-remove" type="button" data-browser-remove>Remove</button>
+      </div>
+      <div class="browser-chart-plot" data-browser-plot></div>
+    </section>
+  </template>
+</div>
+{% endblock %}

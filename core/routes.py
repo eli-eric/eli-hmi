@@ -6,7 +6,7 @@
     GET  /<gui>/<key>/<view> a component's detail view, patched in its place
     GET  /api/module         one module of a register tree, when it is opened
     GET  /api/history        a PV's archived samples, as columns for a chart
-    GET  /api/trend/stream   SSE — a PV's alarm limits, then its samples as they arrive
+    GET  /api/trend/stream   SSE — PVs' records (units, precision, limits), then their samples
     POST /api/write          one PV write, with the result patched back
     POST /api/lock           take, release or force control of an exclusive PV
     POST /api/hidden         which components a workstation hides; moves their control
@@ -42,7 +42,7 @@ from core.auth import Identity
 from core.clients import ClientRegistry
 from core.components import PvReader, WriteRule
 from core.epics.hub import PvHub
-from core.epics.types import AlarmLimits, PvDescription, PvId, PvSample
+from core.epics.types import PvDescription, PvId, PvSample
 from core.locks import Forced, Given, LockTable, Watcher, clock_time, describe
 from core.login import client_ip
 from core.page import Page
@@ -436,11 +436,11 @@ async def history() -> Response:
     """A PV's archived samples between `start` and `end` (seconds since the
     epoch), about `count` of them, as columns: what a chart library takes."""
     pv = request.args.get("pv", "")
-    _settings, _hub, pages = state()
-    # The archiver asks nobody who they are and holds every PV of the zone;
-    # through here, a signed-in user gets the history of what the screens show.
-    if not any(shown.name == pv for page in pages.values() for shown in page.all_pvs):
-        return _history_error(403, f"{pv} is not on any screen of this zone")
+    # Any PV the archiver has, not only the screens': the Data Browser adds
+    # one by its exact name (OPHMI-59). The archiver asks nobody who they are;
+    # through here it is a signed-in user.
+    if not is_pv_name(pv):
+        return _history_error(400, _NOT_A_PV_NAME.format(pv=pv[:80]))
     archiver = current_app.hmi.archiver
     if archiver is None:
         return _history_error(503, "this zone has no archiver: its zone.yaml names none")
@@ -469,22 +469,31 @@ async def history() -> Response:
 
 
 async def trend_feed() -> Response:
-    """The live end of a PV's trend: its samples as the screen receives them,
-    as server-sent events, from the monitor the screen already holds.
+    """The live end of PVs' trends: their samples as the screen receives them,
+    as server-sent events, from the monitors the screen already holds.
 
-    Only for a PV whose number opens a trend (`Page.trend_pvs`): a number on
-    a screen, on a zone with an archiver. Each event is one sample, in the
-    terms of `/api/history`'s columns, so the chart appends it as it is.
+    Any PV, not only the screens': the Data Browser adds one by its exact
+    name (OPHMI-59). One the control system doesn't have streams samples with
+    no value, as a disconnected one does. Several PVs (`?pv=A&pv=B`) share
+    one stream, and every event names its PV. Each sample is in the terms of
+    `/api/history`'s columns, so the chart appends it as it is.
     """
-    pv = request.args.get("pv", "")
-    settings, hub, pages = state()
-    if not any(pv in page.trend_pvs for page in pages.values()):
-        return _history_error(403, f"{pv} has no trend on any screen of this zone")
+    names = list(dict.fromkeys(request.args.getlist("pv")))
+    for name in names:
+        if not is_pv_name(name):
+            return _history_error(400, _NOT_A_PV_NAME.format(pv=name[:80]))
+    if not names:
+        return _history_error(400, "name at least one PV: ?pv=NAME")
+    if len(names) > TREND_STREAM_MAX_PVS:
+        return _history_error(
+            400, f"a stream follows at most {TREND_STREAM_MAX_PVS} PVs, not {len(names)}"
+        )
+    settings, hub, _pages = state()
     hmi = current_app.hmi
     who = actor()
     response = Response(
         _trend_events(
-            PvId(pv),
+            [PvId(name) for name in names],
             hub,
             settings,
             shutting_down=hmi.shutting_down,
@@ -503,7 +512,7 @@ async def trend_feed() -> Response:
 
 
 async def _trend_events(
-    pv: PvId,
+    pvs: list[PvId],
     hub: PvHub,
     settings: Settings,
     *,
@@ -513,29 +522,37 @@ async def _trend_events(
     ip: str,
     user_agent: str,
 ):
-    """The record's alarm limits, then one PV's samples, the latest first and
-    then each new one, with a keep-alive on the heartbeat. Ends when the
+    """What each record says about itself, then each PV's samples, the latest first
+    and then each new one, with a keep-alive on the heartbeat. Ends when the
     server stops, as a screen's stream does (`_wait_for_change`), and is
     listed on `/monitor` while open.
 
-    The limits are read once, when the stream opens: a chart open for an
+    The records are read once, when the stream opens: a chart open for an
     hour does not see a limit changed meanwhile, which reopening it shows.
 
     A burst is not collected first, as a screen's stream does: a chart wants
-    every sample it can get, and one PV's are few. Samples the hub replaced
+    every sample it can get, and a few PVs' are few. Samples the hub replaced
     before this loop woke are lost, which on a chart reads as the decimation
     it already is."""
-    subscription = await hub.subscribe([pv])
-    client = clients.open(kind="trend", slug=pv.name, user=user, ip=ip, user_agent=user_agent)
-    sent_time: float | None = None
+    subscription = await hub.subscribe(pvs)
+    client = clients.open(
+        kind="trend", slug=" ".join(pv.name for pv in pvs), user=user, ip=ip, user_agent=user_agent
+    )
+    sent_time: dict[PvId, float] = {}
     try:
-        yield _limits_event((await hub.describe(pv)).alarm)
+        # Together: a record that doesn't answer keeps the others waiting
+        # only as long as itself.
+        described = await asyncio.gather(*(hub.describe(pv) for pv in pvs))
+        for pv, description in zip(pvs, described):
+            yield _record_event(pv, description)
         while not shutting_down.is_set():
-            sample = subscription.snapshot().get(pv)
-            if sample is not None and sample.timestamp != sent_time:
-                sent_time = sample.timestamp
-                client.sent()
-                yield _trend_event(sample)
+            snapshot = subscription.snapshot()
+            for pv in pvs:
+                sample = snapshot.get(pv)
+                if sample is not None and sample.timestamp != sent_time.get(pv):
+                    sent_time[pv] = sample.timestamp
+                    client.sent()
+                    yield _trend_event(pv, sample)
             dirty, _moved, stop_now = await _wait_for_change(
                 subscription, settings.heartbeat_seconds, shutting_down
             )
@@ -550,13 +567,14 @@ async def _trend_events(
         await subscription.close()
 
 
-def _trend_event(sample: PvSample) -> str:
+def _trend_event(pv: PvId, sample: PvSample) -> str:
     """One sample as an SSE `sample` event. A value the PV cannot give
     (disconnected, NaN, not a number) is null, which the chart draws as a gap."""
     value = sample.value if sample.ok else None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         value = None
     data = {
+        "pv": pv.name,
         "time": sample.timestamp,
         "value": _json_number(value),
         "severity": sample.severity,
@@ -565,16 +583,22 @@ def _trend_event(sample: PvSample) -> str:
     return f"event: sample\ndata: {json.dumps(data, separators=(',', ':'))}\n\n"
 
 
-def _limits_event(limits: AlarmLimits) -> str:
-    """Where the record alarms, as an SSE `limits` event: a limit it does not
-    alarm on is null, and draws no line."""
+def _record_event(pv: PvId, described: PvDescription) -> str:
+    """What the record says about itself, as an SSE `record` event: its units
+    and precision, for a chart with no screen cell to read them from, and
+    where it alarms. A limit it does not alarm on is null, and draws no line;
+    a record that doesn't answer says nothing at all."""
+    limits = described.alarm
     data = {
+        "pv": pv.name,
+        "units": described.units,
+        "precision": described.precision,
         "hihi": _json_number(limits.hihi),
         "high": _json_number(limits.high),
         "low": _json_number(limits.low),
         "lolo": _json_number(limits.lolo),
     }
-    return f"event: limits\ndata: {json.dumps(data, separators=(',', ':'))}\n\n"
+    return f"event: record\ndata: {json.dumps(data, separators=(',', ':'))}\n\n"
 
 
 #: Without `start` and `end`, the last this many seconds: what a trend asks
@@ -585,6 +609,23 @@ HISTORY_SECONDS = 3600.0
 #: raw sample in it.
 HISTORY_COUNT = 1000
 HISTORY_MAX_COUNT = 10_000
+
+
+#: Each PV a stream follows is a monitor held open for as long as the page
+#: is: enough for a Data Browser, few enough that one page can't hold the hub.
+TREND_STREAM_MAX_PVS = 10
+#: The longest PV name a chart asks for: a record name, a field and a
+#: channel filter (`NAME.VAL{"dec":{"n":4}}`) fit with room to spare.
+PV_NAME_MAX = 256
+_NOT_A_PV_NAME = (
+    "{pv!r} is not a PV name: one is 1 to 256 characters, without spaces or control characters"
+)
+
+
+def is_pv_name(name: str) -> bool:
+    """Whether `name` could name a PV. Typed by hand into the Data Browser, so
+    checked before the archiver or Channel Access is asked about it."""
+    return 0 < len(name) <= PV_NAME_MAX and all(c.isprintable() and not c.isspace() for c in name)
 
 
 def _history_range(args) -> tuple[float, float, int]:

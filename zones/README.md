@@ -236,8 +236,9 @@ at another archiver instead.
 
 With an archiver, double-clicking a number on any screen opens its trend: the
 chosen range from the archiver, then the live values as they arrive. Nothing
-in a screen's YAML turns it on. Without an archiver, numbers don't open a
-trend.
+in a screen's YAML turns it on. The header also links to the Data Browser
+(`/browser`), where any PV can be added by its exact name. Without an archiver,
+numbers don't open a trend and there is no Data Browser.
 
 ## YAML traps worth knowing
 

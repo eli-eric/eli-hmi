@@ -114,15 +114,45 @@ class TestHistory:
         assert response.status_code == 400
         assert named in (await response.get_json())["error"]
 
-class TestRefusals:
-    async def test_only_a_pv_the_zone_s_screens_show_is_answered(self, client):
-        """The archiver asks nobody who they are, and holds every PV of the
-        zone. Through the HMI, a signed-in user sees the history of what the
-        screens show — as the camera gateway serves only the screens' cameras."""
-        response = await history(client, pv="L4-SOMEWHERE:Else", start=0, end=1, count=10)
 
-        assert response.status_code == 403
-        assert "L4-SOMEWHERE:Else" in (await response.get_json())["error"]
+class TestAnyPv:
+    async def test_a_pv_no_screen_shows_is_asked_of_the_archiver(self, app, client):
+        """The Data Browser adds a PV by its exact name (OPHMI-59), so a
+        signed-in user gets the history of any PV the archiver has, not only
+        of what the screens show."""
+        asked = []
+
+        def archiver(request):
+            asked.append(request.url.path)
+            return httpx.Response(200, json=[{
+                "time": 1_000_000_000_000_000_000,
+                "severity": {"level": "OK", "hasValue": True},
+                "status": "NO_ALARM",
+                "quality": "Original",
+                "type": "double",
+                "value": [1.5],
+            }])
+
+        TestRefusals.archiver_answering(app, archiver)
+
+        response = await history(client, pv="L4-SOMEWHERE:Else", start=0, end=2e9, count=10)
+
+        assert response.status_code == 200
+        assert (await response.get_json())["value"] == [1.5]
+        assert any("L4-SOMEWHERE:Else" in path for path in asked)
+
+    @pytest.mark.parametrize("name", ["", "L4-CHW: SupplyPressure", "L4\nCHW", "X" * 257])
+    async def test_a_name_that_cannot_be_a_pv_is_refused(self, client, name):
+        """Typed by hand, so checked before anything is asked of the archiver:
+        no PV name is empty, holds a space or a control character, or runs
+        longer than 256 characters."""
+        response = await history(client, pv=name, start=0, end=1, count=10)
+
+        assert response.status_code == 400
+        assert "PV name" in (await response.get_json())["error"]
+
+
+class TestRefusals:
 
     async def test_nobody_signed_out_gets_any(self, app):
         """Behind the same gate as every screen (`core.login`)."""

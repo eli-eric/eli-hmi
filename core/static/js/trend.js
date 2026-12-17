@@ -1,24 +1,29 @@
-// A PV's trend, in the screen's trend dialog (core/templates/trend_dialog.html).
+// PV trends: a screen's trend dialog (core/templates/trend_dialog.html) and
+// the Data Browser (core/templates/browser.html).
 //
 // A double-click on a number that names its PV (`data-trend`: the page gives
 // it to a cell showing one number with a history) opens the dialog with that
-// PV's history for the chosen range, from the archiver (/api/history), and
-// keeps it going with the samples the screen's own monitor receives
-// (/api/trend/stream). The listener is on the document, because an SSE patch
-// can replace the cell at any moment and a detail view's cells arrive after
-// the page.
+// PV's trend. The listener is on the document, because an SSE patch can
+// replace the cell at any moment and a detail view's cells arrive after the
+// page. The Data Browser draws a chart for each PV added by its exact name,
+// stacked and sharing one time axis.
 //
-// uPlot draws it, loaded before this as a classic script. Its colours are
-// hmi.css's tokens, read each time the dialog opens, so the goggles palette
-// reaches the chart too. A drag zooms in time and holds while live samples
+// A chart draws its PV's history for the chosen range, from the archiver
+// (/api/history), and keeps it going with the samples the PV hub receives
+// (/api/trend/stream, one stream for all of a page's charts). uPlot draws it,
+// loaded before this as a classic script. The colours are hmi.css's tokens,
+// read again whenever the palette changes, so the goggles palette reaches the
+// charts too. A drag zooms every chart in time and holds while live samples
 // arrive; once it settles, the archiver is asked for that stretch at full
-// detail. A double-click on the chart goes back to the whole range, following
-// now. Closing the dialog closes the stream.
+// detail. A double-click on a chart goes back to the whole range, following
+// now. Closing the dialog, or removing a chart, closes its stream.
 //
-// The stream opens with the record's alarm limits, drawn as dashed lines with
-// their names. The value axis always reaches the nearest limit on each side,
-// so the chart shows how far the value is from alarming. A limit beyond that
-// is drawn only when the data comes near it.
+// The stream opens with what each record says about itself: its units and
+// precision, for a chart with no screen cell to read them from, and its alarm
+// limits, drawn as dashed lines with their names. The value axis always
+// reaches the nearest limit on each side, so the chart shows how far the
+// value is from alarming. A limit beyond that is drawn only when the data
+// comes near it.
 
 // How long a zoom has to stay put before its detail is asked for: a wheel
 // zoom is a burst of small ones.
@@ -48,165 +53,121 @@ const TIME_LABELS = [
 
 const now = () => Date.now() / 1000;
 const empty = () => ({ time: [], value: [], minimum: [], maximum: [], severity: [] });
+let groups = 0;
 
-class Trend {
-  constructor(dialog) {
-    this.dialog = dialog;
-    const q = (name) => dialog.querySelector(`[data-trend-${name}]`);
-    this.box = q('chart');
-    this.titleText = q('title');
-    this.pvText = q('pv');
-    this.status = q('status');
-    this.ranges = [...dialog.querySelectorAll('[data-trend-range]')];
-    this.range = Number(this.ranges.find((b) => b.getAttribute('aria-pressed') === 'true')?.dataset.trendRange || 3600);
-    this.pv = null;
-    this.data = empty();
-    this.plot = null;
-    this.source = null;
-    this.clock = null;
-    this.zoom = null; // [min, max] in seconds while zoomed
-    this.asked = 0; // which history answer is still wanted
-    this.settle = null;
-    this.frame = 0;
-
-    document.addEventListener('dblclick', (event) => {
-      const cell = event.target.closest?.('[data-trend]');
-      if (!cell || this.dialog.contains(cell)) return;
-      // A double-click also selects the word under it, which is the number.
-      window.getSelection()?.removeAllRanges();
-      this.open(cell);
-    });
-    q('close').addEventListener('click', () => this.dialog.close());
-    this.dialog.addEventListener('close', () => this.stop());
-    for (const button of this.ranges) {
-      button.addEventListener('click', () => this.choose(Number(button.dataset.trendRange)));
-    }
-    new ResizeObserver(() => this.fit()).observe(this.box);
-  }
-
-  open(cell) {
-    this.stop();
-    this.pv = cell.dataset.trend;
-    this.units = cell.querySelector('.units')?.textContent.trim() || '';
-    this.decimals = decimalsOf(cell);
-    this.titleText.textContent = labelOf(cell) || this.pv;
-    this.pvText.textContent = this.pv;
-    this.status.textContent = '';
+// One PV's chart: its samples, archived and live, and what its record says
+// about itself. Its time range, zoom, colours and stream are its group's.
+class TrendChart {
+  constructor(group, box, { pv, units = '', decimals = null, status = null }) {
+    this.group = group;
+    this.box = box;
+    this.pv = pv;
+    this.units = units;
+    this.decimals = decimals; // the screen's, else the record's precision
+    this.status = status;
+    this.notes = { stream: '', history: '', live: '' };
     this.data = empty();
     this.limits = null;
-    this.zoom = null;
-    if (!this.dialog.open) this.dialog.showModal();
-    // Once shown: a closed dialog's box has no size to build the chart at.
-    this.build();
-    this.load();
-    this.follow();
-  }
-
-  stop() {
-    this.source?.close();
-    this.source = null;
-    clearInterval(this.clock);
-    clearTimeout(this.settle);
-    this.asked++;
-    this.plot?.destroy();
     this.plot = null;
+    this.gone = false;
+    this.build();
   }
 
-  choose(range) {
-    this.range = range;
-    for (const button of this.ranges) {
-      button.setAttribute('aria-pressed', String(Number(button.dataset.trendRange) === range));
-    }
-    this.zoom = null;
-    this.load();
+  // What the record says about itself. The screen's units and decimals, where
+  // the chart was opened from one, win: they are what the operator just read.
+  record({ units, precision, hihi, high, low, lolo }) {
+    this.limits = { hihi, high, low, lolo };
+    if (!this.units && units) this.units = units;
+    if (this.decimals == null && precision != null) this.decimals = precision;
+  }
+
+  // A live sample; whether it was new.
+  sample({ time, value, severity }) {
+    this.note('live', value == null ? 'No live value' : '');
+    const { time: times } = this.data;
+    if (times.length && time <= times[times.length - 1]) return false;
+    push(this.data, time, value, severity);
+    return true;
+  }
+
+  // What the chart has to say under its title: the stream's state, the
+  // archiver's answer and the live value's, whichever have something.
+  note(kind, text) {
+    if (this.notes[kind] === text) return;
+    this.notes[kind] = text;
+    if (this.status) this.status.textContent = Object.values(this.notes).filter(Boolean).join(' · ');
   }
 
   // The range's history. Live samples that arrived while it was on its way
   // are kept after it.
-  async load() {
-    const asked = ++this.asked;
-    const end = now();
+  async load(start, end) {
+    const asked = this.group.asked;
     let answer;
     try {
-      answer = await history(this.pv, end - this.range, end, this.count());
+      answer = await history(this.pv, start, end, this.count());
     } catch (error) {
-      if (asked === this.asked) this.status.textContent = error.message;
+      if (asked === this.group.asked && !this.gone) this.note('history', error.message);
       return;
     }
-    if (asked !== this.asked) return;
+    if (asked !== this.group.asked || this.gone) return;
     const last = answer.time.length ? answer.time[answer.time.length - 1] : -Infinity;
     const live = this.data;
     for (let i = 0; i < live.time.length; i++) {
       if (live.time[i] > last) push(answer, live.time[i], live.value[i], live.severity[i]);
     }
     this.data = answer;
-    this.status.textContent = answer.time.length ? '' : 'Nothing archived in this range.';
-    this.redraw();
+    this.note('history', answer.time.length ? '' : 'Nothing archived in this range.');
+    this.group.redraw();
   }
 
-  // The PV's own samples, from the screen's monitor. EventSource reconnects
-  // by itself after a dropped connection; a refusal (signed out, or a PV
-  // that no longer has a trend) closes it for good.
-  follow() {
-    const source = new EventSource(`/api/trend/stream?${new URLSearchParams({ pv: this.pv })}`);
-    this.source = source;
-    source.addEventListener('limits', (event) => {
-      this.limits = JSON.parse(event.data);
-      this.redraw();
-    });
-    source.addEventListener('sample', (event) => {
-      const sample = JSON.parse(event.data);
-      const { time } = this.data;
-      if (time.length && sample.time <= time[time.length - 1]) return;
-      push(this.data, sample.time, sample.value, sample.severity);
-      if (this.status.dataset.live) this.status.textContent = '';
-      delete this.status.dataset.live;
-      this.redraw();
-    });
-    source.addEventListener('error', async () => {
-      if (source !== this.source) return;
-      if (source.readyState === EventSource.CLOSED && (await signedOut())) {
-        window.location.assign(`/login?next=${encodeURIComponent(window.location.pathname)}`);
-        return;
-      }
-      this.status.dataset.live = 'lost';
-      this.status.textContent =
-        source.readyState === EventSource.CLOSED
-          ? 'Live updates refused: this value has no trend any more. Reload the screen.'
-          : 'Live updates lost, reconnecting…';
-    });
-    // The window follows now even while the PV holds still.
-    this.clock = setInterval(() => this.redraw(), 1000);
+  // The zoomed stretch at full detail, in place of the coarser samples the
+  // range had there: zooming out again still has the rest.
+  async detail(min, max) {
+    const asked = this.group.asked;
+    let answer;
+    try {
+      answer = await history(this.pv, min, max, this.count());
+    } catch (error) {
+      if (!this.gone) this.note('history', error.message);
+      return;
+    }
+    if (asked !== this.group.asked || this.gone || !answer.time.length) return;
+    const from = answer.time[0];
+    const to = answer.time[answer.time.length - 1];
+    const merged = empty();
+    const take = (source, i) => {
+      for (const name of Object.keys(merged)) merged[name].push(source[name][i]);
+    };
+    const { time } = this.data;
+    let i = 0;
+    while (i < time.length && time[i] < from) take(this.data, i++);
+    for (let j = 0; j < answer.time.length; j++) take(answer, j);
+    while (i < time.length && time[i] <= to) i++;
+    while (i < time.length) take(this.data, i++);
+    this.data = merged;
+    this.group.redraw();
   }
 
   count() {
     return Math.min(4000, Math.max(200, Math.round(this.box.clientWidth)));
   }
 
-  // The colours, from hmi.css: the canvas is out of CSS's reach.
-  theme() {
-    const css = getComputedStyle(this.dialog);
-    const token = (name) => css.getPropertyValue(name).trim();
-    return {
-      line: token('--trend-1'),
-      text: token('--color-text'),
-      surface: token('--trend-surface'),
-      grid: token('--trend-grid'),
-      minor: token('--color-warning'),
-      major: token('--color-error'),
-      invalid: token('--color-invalid'),
-      font: css.fontFamily,
-      fontSize: parseFloat(css.fontSize),
-    };
+  // A number as the axis, the legend and a limit line write it: with the
+  // screen's or the record's decimals, or in powers of ten where those would
+  // show nothing (a vacuum gauge's 5e-6) or far too much.
+  format(v) {
+    if (v == null) return '';
+    const size = Math.abs(v);
+    if (size !== 0 && (size < 1e-3 || size >= 1e7)) return v.toExponential(2);
+    return v.toFixed(this.decimals ?? 3);
   }
 
   build() {
-    const theme = this.theme();
-    this.colours = theme;
+    const theme = this.group.theme();
     // Whole pixels: uPlot reads the size back with /(\d+)px/, so 12.5px is 5px to it.
     const font = `${Math.round(theme.fontSize)}px ${theme.font}`;
     const axis = { stroke: theme.text, font, grid: { stroke: theme.grid, width: 1 }, ticks: { stroke: theme.grid, width: 1 } };
-    const shown = (v) => (v == null ? '–' : `${v.toFixed(this.decimals)}${this.units ? ` ${this.units}` : ''}`);
+    const shown = (v) => (v == null ? '–' : `${this.format(v)}${this.units ? ` ${this.units}` : ''}`);
     this.plot = new uPlot(
       {
         width: this.box.clientWidth,
@@ -223,14 +184,21 @@ class Trend {
         scales: { y: { range: (u, min, max) => this.valueRange(min, max) } },
         axes: [
           { ...axis, size: 44, values: TIME_LABELS },
-          { ...axis, size: 64, values: (u, ticks) => ticks.map((v) => (v == null ? '' : v.toFixed(this.decimals))) },
+          // One width for every chart, so stacked charts' plots line up.
+          { ...axis, size: 72, values: (u, ticks) => ticks.map((v) => this.format(v)) },
         ],
         legend: { live: true },
-        cursor: { drag: { x: true, y: false } },
+        // The group's charts share the cursor: one time, read off every chart.
+        cursor: { drag: { x: true, y: false }, sync: { key: this.group.key } },
         hooks: {
           drawClear: [(u) => this.shade(u)],
           draw: [(u) => this.limitLines(u)],
-          setSelect: [(u) => u.select.width > 0 && this.zoomTo(u)],
+          setSelect: [
+            (u) => {
+              if (u.select.width <= 0) return;
+              this.group.zoomTo(u.posToVal(u.select.left, 'x'), u.posToVal(u.select.left + u.select.width, 'x'));
+            },
+          ],
         },
       },
       [[], [], [], []],
@@ -240,12 +208,14 @@ class Trend {
       if (i > 1) row.style.display = 'none';
     });
     // After uPlot's own double-click, which fits the chart to its data.
-    this.plot.over.addEventListener('dblclick', () => {
-      this.zoom = null;
-      clearTimeout(this.settle);
-      this.redraw();
-    });
+    this.plot.over.addEventListener('dblclick', () => this.group.reset());
     this.fit();
+  }
+
+  // Built again in the palette's colours, with the samples it has.
+  restyle() {
+    this.plot?.destroy();
+    this.build();
   }
 
   // The legend is uPlot's own HTML under the canvas: the plot gets what it
@@ -259,60 +229,20 @@ class Trend {
     });
   }
 
-  // One draw per frame, however many samples arrived in it.
-  redraw() {
-    if (this.frame || !this.plot) return;
-    this.frame = requestAnimationFrame(() => {
-      this.frame = 0;
-      if (!this.plot) return;
-      const end = now();
-      const start = end - this.range;
-      if (this.zoom && this.zoom[1] <= start) this.zoom = null; // the window has moved past it
-      trim(this.data, start);
-      const { time, value, minimum, maximum } = this.data;
-      const [min, max] = this.zoom || [start, end];
-      this.plot.batch(() => {
-        this.plot.setData([time, value, minimum, maximum], false);
-        this.plot.setScale('x', { min, max });
-      });
+  // The samples from `start` on, shown between `min` and `max`.
+  show(min, max, start) {
+    trim(this.data, start);
+    const { time, value, minimum, maximum } = this.data;
+    this.plot.batch(() => {
+      this.plot.setData([time, value, minimum, maximum], false);
+      this.plot.setScale('x', { min, max });
     });
   }
 
-  zoomTo(u) {
-    const min = u.posToVal(u.select.left, 'x');
-    const max = u.posToVal(u.select.left + u.select.width, 'x');
-    this.zoom = [min, max];
-    this.redraw();
-    clearTimeout(this.settle);
-    this.settle = setTimeout(() => this.detail(min, max), ZOOM_SETTLE_MS);
-  }
-
-  // The zoomed stretch at full detail, in place of the coarser samples the
-  // range had there: zooming out again still has the rest.
-  async detail(min, max) {
-    const asked = this.asked;
-    let answer;
-    try {
-      answer = await history(this.pv, min, max, this.count());
-    } catch (error) {
-      this.status.textContent = error.message;
-      return;
-    }
-    if (asked !== this.asked || !answer.time.length) return;
-    const from = answer.time[0];
-    const to = answer.time[answer.time.length - 1];
-    const merged = empty();
-    const take = (source, i) => {
-      for (const name of Object.keys(merged)) merged[name].push(source[name][i]);
-    };
-    const { time } = this.data;
-    let i = 0;
-    while (i < time.length && time[i] < from) take(this.data, i++);
-    for (let j = 0; j < answer.time.length; j++) take(answer, j);
-    while (i < time.length && time[i] <= to) i++;
-    while (i < time.length) take(this.data, i++);
-    this.data = merged;
-    this.redraw();
+  destroy() {
+    this.gone = true;
+    this.plot?.destroy();
+    this.plot = null;
   }
 
   // Shaded where the PV was in alarm: a sample's severity holds until the
@@ -321,6 +251,7 @@ class Trend {
     const { ctx } = u;
     const { left, top, width, height } = u.bbox;
     const { time, severity } = this.data;
+    const colours = this.group.theme();
     ctx.save();
     for (let i = 0; i < time.length; i++) {
       const tone = TONES[severity[i]];
@@ -331,7 +262,7 @@ class Trend {
       const x0 = Math.max(left, u.valToPos(time[i], 'x', true));
       const x1 = Math.min(left + width, u.valToPos(end, 'x', true));
       if (x1 > x0) {
-        ctx.fillStyle = translucent(this.colours[tone], 0.2);
+        ctx.fillStyle = translucent(colours[tone], 0.2);
         ctx.fillRect(x0, top, Math.max(uPlot.pxRatio, x1 - x0), height);
       }
       i = j;
@@ -356,19 +287,21 @@ class Trend {
     if (!this.limits) return;
     const { ctx } = u;
     const { left, top, width, height } = u.bbox;
+    const colours = this.group.theme();
     const px = uPlot.pxRatio;
-    const size = Math.round(this.colours.fontSize * px);
+    const size = Math.round(colours.fontSize * px);
     const gap = 3 * px;
     ctx.save();
-    ctx.font = `${size}px ${this.colours.font}`;
+    ctx.font = `${size}px ${colours.font}`;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
+    const drawn = []; // the name boxes so far, so two never cover each other
     for (const [name, [label, tone, side]] of Object.entries(LIMITS)) {
       const value = this.limits[name];
       if (value == null) continue;
       const y = Math.round(u.valToPos(value, 'y', true));
       if (y < top || y > top + height) continue;
-      ctx.strokeStyle = this.colours[tone];
+      ctx.strokeStyle = colours[tone];
       ctx.lineWidth = 1.5 * px;
       ctx.setLineDash(tone === 'major' ? [8 * px, 4 * px] : [3 * px, 3 * px]);
       ctx.beginPath();
@@ -376,20 +309,276 @@ class Trend {
       ctx.lineTo(left + width, y);
       ctx.stroke();
 
-      const text = `${label} ${value.toFixed(this.decimals)}`;
+      const text = `${label} ${this.format(value)}`;
       const box = { w: ctx.measureText(text).width + 2 * gap, h: size + gap };
       // On its side of the line, unless that is outside the plot.
       let above = side === 'above';
       if (above && y - gap - box.h < top) above = false;
       else if (!above && y + gap + box.h > top + height) above = true;
       const y0 = above ? y - gap - box.h : y + gap;
-      const x0 = left + gap;
-      ctx.fillStyle = translucent(this.colours.surface, 0.85);
+      // Beside a name it would cover, as on a short chart two limits close
+      // together can push their names onto the same spot.
+      let x0 = left + gap;
+      for (const other of drawn) {
+        if (y0 < other.y + other.h && other.y < y0 + box.h && x0 < other.x + other.w) x0 = other.x + other.w + gap;
+      }
+      drawn.push({ x: x0, y: y0, w: box.w, h: box.h });
+      ctx.fillStyle = translucent(colours.surface, 0.85);
       ctx.fillRect(x0, y0, box.w, box.h);
-      ctx.fillStyle = this.colours.text;
+      ctx.fillStyle = colours.text;
       ctx.fillText(text, x0 + gap, y0 + box.h / 2);
     }
     ctx.restore();
+  }
+}
+
+// Charts that share a time range, a zoom, a cursor, the palette's colours and
+// one stream: the dialog's one chart, or the Data Browser's stack.
+class TrendGroup {
+  constructor(root, ranges) {
+    this.root = root; // where the colours are read from
+    this.key = `trend-${++groups}`;
+    this.charts = new Map(); // by PV
+    this.ranges = ranges;
+    this.range = Number(ranges.find((b) => b.getAttribute('aria-pressed') === 'true')?.dataset.trendRange || 3600);
+    this.zoom = null; // [min, max] in seconds while zoomed
+    this.asked = 0; // which history answers are still wanted
+    this.settle = null;
+    this.clock = null;
+    this.frame = 0;
+    this.source = null;
+    this.colours = null;
+    for (const button of ranges) {
+      button.addEventListener('click', () => this.choose(Number(button.dataset.trendRange)));
+    }
+    // The palette is an attribute on the page's root, set by its own select.
+    new MutationObserver(() => this.restyle()).observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-palette'],
+    });
+  }
+
+  // A chart for `pv` in `box`, which must already have its size.
+  add(pv, box, options) {
+    const chart = new TrendChart(this, box, { pv, ...options });
+    this.charts.set(pv, chart);
+    const end = now();
+    chart.load(end - this.range, end);
+    this.follow();
+    return chart;
+  }
+
+  remove(pv) {
+    this.charts.get(pv)?.destroy();
+    this.charts.delete(pv);
+    this.follow();
+  }
+
+  clear() {
+    for (const chart of this.charts.values()) chart.destroy();
+    this.charts.clear();
+    this.zoom = null;
+    this.asked++;
+    clearTimeout(this.settle);
+    this.follow();
+  }
+
+  choose(range) {
+    this.range = range;
+    for (const button of this.ranges) {
+      button.setAttribute('aria-pressed', String(Number(button.dataset.trendRange) === range));
+    }
+    this.zoom = null;
+    this.asked++;
+    const end = now();
+    for (const chart of this.charts.values()) chart.load(end - range, end);
+  }
+
+  // The charts' PVs' own samples, from the PV hub, on one stream opened anew
+  // whenever the PVs change. EventSource reconnects by itself after a dropped
+  // connection; a refusal closes it for good.
+  follow() {
+    this.source?.close();
+    this.source = null;
+    clearInterval(this.clock);
+    this.clock = null;
+    if (!this.charts.size) return;
+    const query = new URLSearchParams([...this.charts.keys()].map((pv) => ['pv', pv]));
+    const source = new EventSource(`/api/trend/stream?${query}`);
+    this.source = source;
+    source.addEventListener('record', (event) => {
+      const record = JSON.parse(event.data);
+      this.charts.get(record.pv)?.record(record);
+      this.redraw();
+    });
+    source.addEventListener('sample', (event) => {
+      const sample = JSON.parse(event.data);
+      this.say('');
+      if (this.charts.get(sample.pv)?.sample(sample)) this.redraw();
+    });
+    source.addEventListener('error', async () => {
+      if (source !== this.source) return;
+      if (source.readyState === EventSource.CLOSED && (await signedOut())) {
+        window.location.assign(`/login?next=${encodeURIComponent(window.location.pathname)}`);
+        return;
+      }
+      this.say(
+        source.readyState === EventSource.CLOSED
+          ? 'Live updates refused. Reload the page.'
+          : 'Live updates lost, reconnecting…',
+      );
+    });
+    // The window follows now even while the PVs hold still.
+    this.clock = setInterval(() => this.redraw(), 1000);
+  }
+
+  say(text) {
+    for (const chart of this.charts.values()) chart.note('stream', text);
+  }
+
+  // One draw per frame, however many samples arrived in it.
+  redraw() {
+    if (this.frame) return;
+    this.frame = requestAnimationFrame(() => {
+      this.frame = 0;
+      const end = now();
+      const start = end - this.range;
+      if (this.zoom && this.zoom[1] <= start) this.zoom = null; // the window has moved past it
+      const [min, max] = this.zoom || [start, end];
+      for (const chart of this.charts.values()) chart.show(min, max, start);
+    });
+  }
+
+  zoomTo(min, max) {
+    this.zoom = [min, max];
+    this.redraw();
+    clearTimeout(this.settle);
+    this.settle = setTimeout(() => {
+      for (const chart of this.charts.values()) chart.detail(min, max);
+    }, ZOOM_SETTLE_MS);
+  }
+
+  reset() {
+    this.zoom = null;
+    clearTimeout(this.settle);
+    this.redraw();
+  }
+
+  fit() {
+    for (const chart of this.charts.values()) chart.fit();
+  }
+
+  // The colours, from hmi.css: the canvas is out of CSS's reach.
+  theme() {
+    if (this.colours) return this.colours;
+    const css = getComputedStyle(this.root);
+    const token = (name) => css.getPropertyValue(name).trim();
+    this.colours = {
+      line: token('--trend-1'),
+      text: token('--color-text'),
+      surface: token('--trend-surface'),
+      grid: token('--trend-grid'),
+      minor: token('--color-warning'),
+      major: token('--color-error'),
+      invalid: token('--color-invalid'),
+      font: css.fontFamily,
+      fontSize: parseFloat(css.fontSize),
+    };
+    return this.colours;
+  }
+
+  restyle() {
+    this.colours = null;
+    for (const chart of this.charts.values()) chart.restyle();
+    this.redraw();
+  }
+}
+
+// The screen's dialog: one chart, for whichever number was double-clicked.
+class TrendDialog {
+  constructor(dialog) {
+    this.dialog = dialog;
+    const q = (name) => dialog.querySelector(`[data-trend-${name}]`);
+    this.box = q('chart');
+    this.titleText = q('title');
+    this.pvText = q('pv');
+    this.status = q('status');
+    this.group = new TrendGroup(dialog, [...dialog.querySelectorAll('[data-trend-range]')]);
+
+    document.addEventListener('dblclick', (event) => {
+      const cell = event.target.closest?.('[data-trend]');
+      if (!cell || this.dialog.contains(cell)) return;
+      // A double-click also selects the word under it, which is the number.
+      window.getSelection()?.removeAllRanges();
+      this.open(cell);
+    });
+    q('close').addEventListener('click', () => this.dialog.close());
+    this.dialog.addEventListener('close', () => this.group.clear());
+    new ResizeObserver(() => this.group.fit()).observe(this.box);
+  }
+
+  open(cell) {
+    this.group.clear();
+    const pv = cell.dataset.trend;
+    this.titleText.textContent = labelOf(cell) || pv;
+    this.pvText.textContent = pv;
+    this.status.textContent = '';
+    if (!this.dialog.open) this.dialog.showModal();
+    // Once shown: a closed dialog's box has no size to build the chart at.
+    this.group.add(pv, this.box, {
+      units: cell.querySelector('.units')?.textContent.trim() || '',
+      decimals: decimalsOf(cell),
+      status: this.status,
+    });
+  }
+}
+
+// The Data Browser: a chart for each PV added by its exact name, stacked.
+class DataBrowser {
+  constructor(root) {
+    this.max = Number(root.dataset.maxPvs) || 10;
+    this.list = root.querySelector('[data-browser-charts]');
+    this.template = root.querySelector('template[data-browser-chart]');
+    this.message = root.querySelector('[data-browser-message]');
+    this.empty = root.querySelector('[data-browser-empty]');
+    const form = root.querySelector('[data-browser-add]');
+    this.input = form.elements.pv;
+    this.group = new TrendGroup(root, [...root.querySelectorAll('[data-trend-range]')]);
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      this.add(this.input.value.trim());
+    });
+    new ResizeObserver(() => this.group.fit()).observe(this.list);
+  }
+
+  add(pv) {
+    const problem = !pv
+      ? 'Type a PV name.'
+      : /\s/.test(pv)
+        ? `“${pv}” is not a PV name: it has a space in it.`
+        : this.group.charts.has(pv)
+          ? `${pv} is already shown.`
+          : this.group.charts.size >= this.max
+            ? `At most ${this.max} PVs at once: remove one first.`
+            : '';
+    this.message.textContent = problem;
+    if (problem) return;
+    const chart = this.template.content.firstElementChild.cloneNode(true);
+    chart.querySelector('[data-browser-pv]').textContent = pv;
+    chart.querySelector('[data-browser-remove]').addEventListener('click', () => this.remove(pv, chart));
+    this.list.append(chart);
+    this.group.add(pv, chart.querySelector('[data-browser-plot]'), {
+      status: chart.querySelector('[data-browser-status]'),
+    });
+    this.input.value = '';
+    this.empty.hidden = true;
+  }
+
+  remove(pv, chart) {
+    this.group.remove(pv);
+    chart.remove();
+    this.message.textContent = '';
+    this.empty.hidden = this.group.charts.size > 0;
   }
 }
 
@@ -462,5 +651,9 @@ async function signedOut() {
   }
 }
 
-const dialog = document.querySelector('[data-trend-dialog]');
-if (dialog && window.uPlot) new Trend(dialog);
+if (window.uPlot) {
+  const dialog = document.querySelector('[data-trend-dialog]');
+  if (dialog) new TrendDialog(dialog);
+  const browser = document.querySelector('[data-browser]');
+  if (browser) new DataBrowser(browser);
+}

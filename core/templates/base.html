@@ -77,6 +77,11 @@
       {#- The diagnostics dashboard (`core.monitor`). Its own class rather than
           `nav-link`: it is a tool, not a screen, and the zone menu stays the
           folder listing. -#}
+      {#- The Data Browser (`core.browser`), only where there is history. -#}
+      {% if data_browser | default(false) %}
+      <a class="nav-tool" href="/browser"
+         {%- if gui.slug == "browser" %} aria-current="page"{% endif %}>Data Browser</a>
+      {% endif %}
       <a class="nav-tool" href="/monitor"
          {%- if gui.slug == "monitor" %} aria-current="page"{% endif %}>Monitor</a>
       <form class="nav-session" method="post" action="/logout">

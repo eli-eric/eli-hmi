@@ -1655,6 +1655,112 @@ body {
 }
 
 /* ===========================================================================
+ * Data Browser: PVs added by their exact name, a trend chart each, stacked
+ * and sharing one time axis (`browser.html`, `trend.js`).
+ * ======================================================================== */
+
+.browser-header {
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.browser-add {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: var(--hmi-font-size);
+}
+
+.browser-add-label {
+  font-weight: 700;
+}
+
+.browser-add-input {
+  width: min(28rem, 60vw);
+  font: inherit;
+  padding: 0.0625rem 0.25rem;
+  background: var(--color-surface-lighter);
+  border: 1px solid var(--color-text-secondary);
+}
+
+.browser-add-button {
+  font: inherit;
+}
+
+/* The ranges sit at the far end of the header row, as on the dialog. */
+.browser-ranges {
+  margin-left: auto;
+  font-size: var(--hmi-font-size);
+}
+
+.browser-message,
+.browser-empty {
+  margin: 0;
+  font-size: var(--hmi-font-size);
+  color: var(--color-gray-800);
+}
+
+.browser-message {
+  font-weight: 700;
+}
+
+.browser-message:empty,
+.browser-empty[hidden] {
+  display: none;
+}
+
+.browser-charts {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+}
+
+.browser-chart {
+  gap: 0;
+  font-size: var(--hmi-font-size);
+}
+
+/* Not sticky, as a screen's panel header is: a stack of charts would pile
+ * their headers up under the page's. */
+.browser-chart-header {
+  position: static;
+  align-items: center;
+}
+
+.browser-chart-pv {
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.browser-chart-status {
+  flex: 1;
+  color: var(--color-surface-lighter);
+  opacity: 0.85;
+}
+
+.browser-chart-remove {
+  font: inherit;
+}
+
+/* Two or three to a screen, so stacked charts can be compared without
+ * scrolling. */
+.browser-chart-plot {
+  height: clamp(16rem, 36vh, 30rem);
+  margin: 0.375rem;
+  background: var(--trend-surface);
+}
+
+.browser-chart-plot .uplot {
+  width: 100%;
+  font-family: inherit;
+}
+
+.browser-chart-plot .u-legend {
+  font-size: var(--hmi-font-size);
+  text-align: left;
+}
+
+/* ===========================================================================
  * Tone layer — the single definition of how status colour works.
  *
  * Two attributes, nothing else:
