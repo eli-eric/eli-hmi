@@ -72,6 +72,7 @@ All from the repo root:
   - `CpvaArchiver` speaks the Cassandra PV Archiver's JSON archive-access protocol 1.0 (`:9812/archive-access/api/1.0`, no auth; its successor keeps it frozen). `count` makes the archiver decimate (`minimum`/`maximum` set). A 404 is `NotArchived`, a dead archiver `ArchiverUnavailable`: never an empty list.
   - `build_archiver` in `core/server.py` picks: `ARCHIVER_URL`, else `SimArchiver` on the simulator (history from the `SimSpec`, a pure function of PV and time), else the zone's `archiver: url:`, else `None`.
   - `/monitor` shows `health()`, which each archiver caches for 30 s.
+  - `GET /api/history?pv=&start=&end=&count=` (`core/routes.py`) gives a chart the samples as JSON columns (`time`, `value`, `minimum`, `maximum`, `severity`, `status`; seconds; NaN as null). Only PVs some screen of the zone shows (403 otherwise). Defaults: the last hour, 1000 points, at most 10 000. 404 not archived, 502 archiver down, 503 none configured.
 - **Diagnostics (`/monitor`):** this page reads state and keeps none of its own.
   - `PvHub.monitors()` gives the refcount, latest sample and update count for each monitor.
   - `core/clients.py`'s `ClientRegistry` lists the open SSE streams. `_stream_events` opens and closes an entry.

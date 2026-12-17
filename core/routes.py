@@ -5,6 +5,7 @@
     GET  /<gui>/stream       Datastar SSE — element patches as PVs report
     GET  /<gui>/<key>/<view> a component's detail view, patched in its place
     GET  /api/module         one module of a register tree, when it is opened
+    GET  /api/history        a PV's archived samples, as columns for a chart
     POST /api/write          one PV write, with the result patched back
     POST /api/lock           take, release or force control of an exclusive PV
     POST /api/hidden         which components a workstation hides; moves their control
@@ -22,7 +23,9 @@ system that receives it, not to the UI that triggers it.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import math
 import time
 from html import escape
 from typing import Any, AsyncIterator
@@ -31,8 +34,9 @@ from urllib.parse import urlparse
 from datastar_py import ServerSentEventGenerator as SSE
 from datastar_py.consts import ElementPatchMode
 from datastar_py.quart import DatastarResponse, read_signals
-from quart import Blueprint, Response, current_app, g, make_response, redirect, request
+from quart import Blueprint, Response, current_app, g, jsonify, make_response, redirect, request
 
+from core.archiver import ArchiverError, NotArchived
 from core.auth import Identity
 from core.clients import ClientRegistry
 from core.components import PvReader, WriteRule
@@ -80,6 +84,7 @@ def build_blueprint(pages: dict[str, Page], *, home: str) -> Blueprint:
     screens.add_url_rule("/api/waveforms", "waveforms", waveforms, methods=["GET"])
     screens.add_url_rule("/api/register", "register", register_panel, methods=["GET"])
     screens.add_url_rule("/api/module", "module", module_rows, methods=["GET"])
+    screens.add_url_rule("/api/history", "history", history, methods=["GET"])
     screens.add_url_rule("/api/palette", "palette", set_palette, methods=["POST"])
     screens.add_url_rule("/api/hidden", "hidden", set_hidden, methods=["POST"])
     return screens
@@ -422,6 +427,102 @@ async def module_rows() -> Response:
             "datastar-selector": f"#{component.module_place(index)}",
             "datastar-mode": "inner",
         },
+    )
+
+
+async def history() -> Response:
+    """A PV's archived samples between `start` and `end` (seconds since the
+    epoch), about `count` of them, as columns: what a chart library takes."""
+    pv = request.args.get("pv", "")
+    _settings, _hub, pages = state()
+    # The archiver asks nobody who they are and holds every PV of the zone;
+    # through here, a signed-in user gets the history of what the screens show.
+    if not any(shown.name == pv for page in pages.values() for shown in page.all_pvs):
+        return _history_error(403, f"{pv} is not on any screen of this zone")
+    archiver = current_app.hmi.archiver
+    if archiver is None:
+        return _history_error(503, "this zone has no archiver: its zone.yaml names none")
+    try:
+        start, end, count = _history_range(request.args)
+    except ValueError as exc:
+        return _history_error(400, str(exc))
+    try:
+        samples = await archiver.samples(pv, start, end, count=count)
+    except NotArchived as exc:
+        return _history_error(404, str(exc))
+    except ArchiverError as exc:
+        return _history_error(502, str(exc))
+    return jsonify(
+        {
+            "pv": pv,
+            "time": [sample.time for sample in samples],
+            "value": [_json_number(sample.value) for sample in samples],
+            # Null for a raw sample: only a decimated one stands for a period.
+            "minimum": [_json_number(sample.minimum) for sample in samples],
+            "maximum": [_json_number(sample.maximum) for sample in samples],
+            "severity": [sample.severity for sample in samples],
+            "status": [sample.status for sample in samples],
+        }
+    )
+
+
+#: Without `start` and `end`, the last this many seconds: what a trend asks
+#: for first.
+HISTORY_SECONDS = 3600.0
+#: Samples asked for without `count`, and the most that may be: about a wide
+#: chart's pixels, and a ceiling that keeps a year's range from fetching every
+#: raw sample in it.
+HISTORY_COUNT = 1000
+HISTORY_MAX_COUNT = 10_000
+
+
+def _history_range(args) -> tuple[float, float, int]:
+    """`start`, `end` and `count` from the query, with their defaults.
+    Raises `ValueError` naming the parameter that makes no sense."""
+
+    def number(name: str, default: float) -> float:
+        raw = args.get(name)
+        if raw is None or raw == "":
+            return default
+        try:
+            value = float(raw)
+        except ValueError:
+            raise ValueError(f"{name}={raw!r} is not seconds since the epoch") from None
+        if not math.isfinite(value):
+            raise ValueError(f"{name}={raw!r} is not seconds since the epoch")
+        return value
+
+    end = number("end", time.time())
+    start = number("start", end - HISTORY_SECONDS)
+    if start >= end:
+        raise ValueError(f"start={start:g} is not before end={end:g}")
+    raw = args.get("count") or str(HISTORY_COUNT)
+    if not raw.isdigit() or not 1 <= int(raw) <= HISTORY_MAX_COUNT:
+        raise ValueError(f"count={raw!r} is not a whole number from 1 to {HISTORY_MAX_COUNT}")
+    return start, end, int(raw)
+
+
+def _json_number(value: Any) -> Any:
+    """`value`, or None for NaN and the infinities: Python writes those as
+    `NaN` and `Infinity`, which a browser's `JSON.parse` refuses, losing the
+    whole answer. A chart draws the null as a gap."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return value
+
+
+def _history_error(status: int, message: str) -> Response:
+    """A refusal a chart can show as it is: why there is nothing to draw.
+
+    Logged as a warning only when the archiver is the problem; a chart asking
+    again and again for a PV nobody archives is not worth a warning a time.
+    The message carries a name from the query string, so it is logged quoted.
+    """
+    who = actor()
+    level = logging.WARNING if status >= 500 else logging.INFO
+    logger.log(level, "history refused (%d) user=%s: %r", status, who.user if who else "-", message)
+    return Response(
+        json.dumps({"error": message}), status=status, content_type="application/json"
     )
 
 
