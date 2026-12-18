@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "trend_ranges.html" import range_buttons %}
 {% block title %}{{ gui.title }} — zone {{ zone.code }}{% endblock %}
 
 {#
@@ -36,10 +37,7 @@
         <button class="browser-add-button" type="submit">Add</button>
       </form>
       <div class="trend-ranges browser-ranges" role="group" aria-label="Time range">
-        {%- for range in ranges %}
-        <button type="button" data-trend-range="{{ range.seconds }}" data-browser-range="{{ range.name }}"
-                aria-pressed="{{ 'true' if range == plot.range else 'false' }}">{{ range.label }}</button>
-        {%- endfor %}
+        {{- range_buttons(plot.range.name) }}
       </div>
     </header>
     <p class="browser-message" data-browser-message role="status">

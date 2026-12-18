@@ -1,0 +1,10 @@
+{#- The time ranges a trend shows (`core.trend_ranges`): the trend dialog's
+    and the Data Browser's. `trend.js` reads a button's length from
+    `data-trend-range`, and names it in a Data Browser link by
+    `data-browser-range`. -#}
+{% macro range_buttons(chosen=default_trend_range) %}
+  {%- for range in trend_ranges %}
+  <button type="button" data-trend-range="{{ range.seconds }}" data-browser-range="{{ range.name }}"
+          aria-pressed="{{ 'true' if range.name == chosen else 'false' }}">{{ range.label }}</button>
+  {%- endfor %}
+{% endmacro %}
