@@ -238,7 +238,8 @@ With an archiver, double-clicking a number on any screen opens its trend: the
 chosen range from the archiver, then the live values as they arrive. Nothing
 in a screen's YAML turns it on. The header also links to the Data Browser
 (`/browser`), where any PV can be added by its exact name, and whose URL
-opens the same plot again. Without an archiver,
+opens the same plot again. The trend's own Open in Data Browser starts one
+there, in a new tab. Without an archiver,
 numbers don't open a trend and there is no Data Browser.
 
 ## YAML traps worth knowing

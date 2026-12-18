@@ -1638,6 +1638,13 @@ body {
   font-weight: 700;
 }
 
+/* The way on to the Data Browser. A link, underlined, because it goes
+ * somewhere (a tab of its own); in the dark header's colour, not a link's. */
+.trend-dialog-browser {
+  color: inherit;
+  white-space: nowrap;
+}
+
 .trend-chart {
   height: min(60vh, 28rem);
   margin: 0.375rem;

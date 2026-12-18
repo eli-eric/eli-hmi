@@ -395,6 +395,11 @@ class TrendGroup {
     });
   }
 
+  // The chosen range as a Data Browser link names it (`24h`).
+  get rangeName() {
+    return this.ranges.find((b) => b.getAttribute('aria-pressed') === 'true')?.dataset.browserRange;
+  }
+
   choose(range) {
     this.range = range;
     for (const button of this.ranges) {
@@ -517,7 +522,10 @@ class TrendDialog {
     this.titleText = q('title');
     this.pvText = q('pv');
     this.status = q('status');
-    this.group = new TrendGroup(dialog, [...dialog.querySelectorAll('[data-trend-range]')]);
+    this.browser = q('browser');
+    this.browserPath = this.browser.getAttribute('href');
+    const ranges = [...dialog.querySelectorAll('[data-trend-range]')];
+    this.group = new TrendGroup(dialog, ranges);
 
     document.addEventListener('dblclick', (event) => {
       const cell = event.target.closest?.('[data-trend]');
@@ -527,13 +535,24 @@ class TrendDialog {
       this.open(cell);
     });
     q('close').addEventListener('click', () => this.dialog.close());
+    // After the group's own listener, which presses the button.
+    for (const button of ranges) button.addEventListener('click', () => this.link());
+    // It opens in a tab of its own; the screen goes back to how it was.
+    this.browser.addEventListener('click', () => this.dialog.close());
     this.dialog.addEventListener('close', () => this.group.clear());
     new ResizeObserver(() => this.group.fit()).observe(this.box);
+  }
+
+  // The Data Browser with this PV and the chosen range.
+  link() {
+    this.browser.href = plotLink(this.browserPath, [this.pv], this.group.rangeName);
   }
 
   open(cell) {
     this.group.clear();
     const pv = cell.dataset.trend;
+    this.pv = pv;
+    this.link();
     this.titleText.textContent = labelOf(cell) || pv;
     this.pvText.textContent = pv;
     this.status.textContent = '';
@@ -575,11 +594,8 @@ class DataBrowser {
   // The plot as a link, in place of the page's URL: no new history entry, so
   // Back still leaves the page.
   remember() {
-    const range = this.ranges.find((b) => b.getAttribute('aria-pressed') === 'true')?.dataset.browserRange;
-    // A PV name's colons are fine in a query, and far easier to read.
-    const part = (name, value) => `${name}=${encodeURIComponent(value).replace(/%3A/gi, ':')}`;
-    const query = [...[...this.group.charts.keys()].map((pv) => part('pv', pv)), range && part('range', range)];
-    window.history.replaceState(null, '', `${window.location.pathname}?${query.filter(Boolean).join('&')}`);
+    const link = plotLink(window.location.pathname, [...this.group.charts.keys()], this.group.rangeName);
+    window.history.replaceState(null, '', link);
   }
 
   add(pv) {
@@ -653,6 +669,14 @@ function trim(data, start) {
 
 // What the screen calls the number: its row's label, or in a table its row's
 // and its column's.
+// A Data Browser plot as a link: `path?pv=A&pv=B&range=24h`.
+function plotLink(path, pvs, range) {
+  // A PV name's colons are fine in a query, and far easier to read.
+  const part = (name, value) => `${name}=${encodeURIComponent(value).replace(/%3A/gi, ':')}`;
+  const query = [...pvs.map((pv) => part('pv', pv)), range && part('range', range)].filter(Boolean);
+  return query.length ? `${path}?${query.join('&')}` : path;
+}
+
 function labelOf(cell) {
   const row = cell.closest('.row');
   if (row) return row.querySelector('.label')?.textContent.trim();

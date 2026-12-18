@@ -5,6 +5,7 @@ A tool beside `/monitor`, not a zone screen: nothing on it comes from YAML,
 and nothing on it writes to the machine. The page is a shell rendered once.
 `core/static/js/trend.js` draws a chart per PV from `/api/history` and keeps
 them all going on one `/api/trend/stream`, the trend dialog's chart and feed.
+The dialog's Open in Data Browser (OPHMI-61) is a link to this page.
 
 Offered only on a zone with an archiver, as the trend dialog is: without one
 there is no history to browse.
@@ -17,29 +18,9 @@ from dataclasses import dataclass
 from quart import Blueprint, Response, abort, current_app, request
 
 from core.routes import TREND_STREAM_MAX_PVS, actor, current_palette, is_pv_name
+from core.trend_ranges import BY_NAME, DEFAULT_RANGE, RANGES, Range
 
 SLUG = "browser"
-
-
-@dataclass(frozen=True)
-class Range:
-    """One of the time ranges a plot shows: its name in a link, its length,
-    and its button's label."""
-
-    name: str
-    seconds: int
-    label: str
-
-
-#: The trend dialog's ranges, named in a link as `?range=24h`.
-RANGES = (
-    Range("10m", 600, "10 min"),
-    Range("1h", 3600, "1 h"),
-    Range("24h", 86400, "24 h"),
-    Range("7d", 604800, "7 d"),
-)
-DEFAULT_RANGE = "1h"
-_BY_NAME = {r.name: r for r in RANGES}
 
 
 @dataclass(frozen=True)
@@ -72,11 +53,11 @@ def plot_from(args) -> Plot:
         )
         del pvs[TREND_STREAM_MAX_PVS:]
     asked = args.get("range", DEFAULT_RANGE)
-    if asked not in _BY_NAME:
+    if asked not in BY_NAME:
         names = ", ".join(r.name for r in RANGES)
         left_out.append(f"“{asked[:20]}” is not a range ({names}), so it is {DEFAULT_RANGE}")
         asked = DEFAULT_RANGE
-    return Plot(tuple(pvs), _BY_NAME[asked], tuple(left_out))
+    return Plot(tuple(pvs), BY_NAME[asked], tuple(left_out))
 
 
 @dataclass(frozen=True)
@@ -106,7 +87,6 @@ def build_browser_blueprint() -> Blueprint:
             user=who.user if who else None,
             trends=True,
             max_pvs=TREND_STREAM_MAX_PVS,
-            ranges=RANGES,
             plot=plot,
         )
         return Response(html, content_type="text/html; charset=utf-8")

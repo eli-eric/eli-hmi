@@ -16,6 +16,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from core.browser import DEFAULT_RANGE, RANGES
 from core.components import PvReader
 from core.epics import PvId, PvSample
 from core.epics.types import AlarmLimits
@@ -28,22 +29,30 @@ from tests.test_app import read_events, running
 
 
 class _Attributes(HTMLParser):
-    """Every element's attributes, by id."""
+    """Every element's attributes, in the page's order."""
 
     def __init__(self) -> None:
         super().__init__()
-        self.by_id: dict[str, dict[str, str | None]] = {}
+        self.elements: list[dict[str, str | None]] = []
 
     def handle_starttag(self, tag, attrs):
-        found = dict(attrs)
-        if found.get("id"):
-            self.by_id[found["id"]] = found
+        self.elements.append(dict(attrs))
+
+
+def _elements(html: str) -> list[dict[str, str | None]]:
+    parser = _Attributes()
+    parser.feed(html)
+    return parser.elements
 
 
 def attributes(html: str, element_id: str) -> dict[str, str | None]:
-    parser = _Attributes()
-    parser.feed(html)
-    return parser.by_id[element_id]
+    [found] = [element for element in _elements(html) if element.get("id") == element_id]
+    return found
+
+
+def having(html: str, attribute: str) -> list[dict[str, str | None]]:
+    """The attributes of every element that has this one, in the page's order."""
+    return [element for element in _elements(html) if attribute in element]
 
 
 def nothing_yet() -> PvReader:
@@ -107,6 +116,26 @@ class TestTheDialog:
         assert "data-trend-dialog" in html
         assert "/static/vendor/uplot-1.6.32/uPlot.iife.min.js" in html
         assert "/static/js/trend.js" in html
+
+    def test_it_opens_its_pv_in_the_data_browser(self, chillers):
+        """In a tab of its own, so the screen keeps its place and its write
+        control. `trend.js` puts the PV and the range in the link."""
+        html = chillers.render(nothing_yet(), backend_label="sim")
+        [link] = having(html, "data-trend-browser")
+        assert link["href"] == "/browser"
+        assert link["target"] == "_blank"
+        assert "Open in Data Browser" in html
+
+    def test_its_ranges_are_the_data_browser_s(self, chillers):
+        """Each named as a link names it, so the dialog's range is the one the
+        Data Browser opens with."""
+        html = chillers.render(nothing_yet(), backend_label="sim")
+        buttons = having(html, "data-trend-range")
+        assert [(b["data-browser-range"], int(b["data-trend-range"])) for b in buttons] == [
+            (r.name, r.seconds) for r in RANGES
+        ]
+        pressed = [b["data-browser-range"] for b in buttons if b.get("aria-pressed") == "true"]
+        assert pressed == [DEFAULT_RANGE]
 
     def test_a_screen_without_any_has_none_of_it(self, zone):
         page = Page(zone, zone.gui("cameras"), create_environment(), trends=True)

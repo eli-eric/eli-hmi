@@ -25,6 +25,9 @@ from typing import Any
 from jinja2 import ChoiceLoader, Environment, FileSystemLoader, StrictUndefined, select_autoescape
 from markupsafe import Markup
 
+from core.trend_ranges import DEFAULT_RANGE as DEFAULT_TREND_RANGE
+from core.trend_ranges import RANGES as TREND_RANGES
+
 APP_ROOT = Path(__file__).resolve().parent.parent
 CORE_TEMPLATES = APP_ROOT / "core" / "templates"
 COMPONENTS_ROOT = APP_ROOT / "components"
@@ -56,6 +59,9 @@ def create_environment(*, auto_reload: bool = False) -> Environment:
     # and this app uses the environment directly (widgets render outside any
     # request). One mount point, one helper.
     env.globals["static"] = static_url
+    # The trend dialog's ranges and the Data Browser's: one list (`trend_ranges.html`).
+    env.globals["trend_ranges"] = TREND_RANGES
+    env.globals["default_trend_range"] = DEFAULT_TREND_RANGE
     return env
 
 

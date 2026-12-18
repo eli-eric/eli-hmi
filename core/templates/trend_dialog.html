@@ -5,17 +5,17 @@
     is drawn from the archiver's history and the PV's own live samples, which
     Datastar never sees. Only on a screen with a number that has a history
     (`Page.trend_pvs`). -#}
+{% from "trend_ranges.html" import range_buttons %}
 <dialog class="trend-dialog" data-trend-dialog aria-label="Trend">
   <header class="panel-header trend-dialog-header">
     <h2 class="panel-title" data-trend-title>Trend</h2>
     <span class="panel-subtitle trend-pv" data-trend-pv></span>
     <span class="nav-spacer"></span>
-    <span class="trend-ranges" role="group" aria-label="Time range">
-      <button type="button" data-trend-range="600">10 min</button>
-      <button type="button" data-trend-range="3600" aria-pressed="true">1 h</button>
-      <button type="button" data-trend-range="86400">24 h</button>
-      <button type="button" data-trend-range="604800">7 d</button>
-    </span>
+    <span class="trend-ranges" role="group" aria-label="Time range">{{ range_buttons() }}</span>
+    {#- In a tab of its own: leaving the screen would lose its place, and its
+        write control once the grace runs out. `trend.js` adds the PV and the
+        range. -#}
+    <a class="trend-dialog-browser" href="/browser" target="_blank" data-trend-browser>Open in Data Browser</a>
     <button type="button" class="trend-dialog-close" data-trend-close>Close</button>
   </header>
   <div class="trend-chart" data-trend-chart></div>
