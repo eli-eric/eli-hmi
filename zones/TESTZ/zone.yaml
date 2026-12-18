@@ -6,3 +6,15 @@ description: >
   real IOCs.
 hostnames:
   - "testz-debug20"
+
+# The demo archiver, TESTZ-archiver00 (Confluence, space CS: "TESTZ-archiver00
+# - the demo archiver"). This is its TESTZ proxy, which spreads requests over
+# both reader instances (CPVA0012 and CPVA0016), so history survives one
+# reader being down. The readers themselves answer on
+# http://10.80.116.75:9812 and :9816, and the LCS-wide proxies on
+# http://10.78.0.64:8080/testzproxy and 10.78.0.65.
+#
+# It archives the TESTZ-DEMO PVs (e.g. TESTZ-DEMO:aiExample). The TESTZ-ARCH
+# PVs belong to the new archiver, which is not ready yet (2026-12-18).
+archiver:
+  url: json:http://10.80.116.65:8080/testzproxy/archive-access/api/1.0
