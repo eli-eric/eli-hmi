@@ -9,8 +9,11 @@ the protocol sends — never by reaching into the client.
 from __future__ import annotations
 
 import dataclasses
+import errno
 import json
 import math
+import os
+import socket
 import time
 from urllib.parse import parse_qs, unquote_plus, urlsplit
 
@@ -178,6 +181,108 @@ class TestFailures:
 
         with pytest.raises(ArchiverUnavailable, match="503"):
             await archiver.samples("L4-OPCPA:Temp", T0, T0 + 1)
+
+
+@pytest.fixture
+def no_proxy_in_the_environment(monkeypatch):
+    """What a station's environment says about web proxies is not this
+    machine's to decide: every test here starts with none."""
+    for name in ("http_proxy", "https_proxy", "all_proxy", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.upper(), raising=False)
+
+
+@pytest.fixture
+def refusing_port() -> int:
+    """A port on this machine nothing listens on: a connection is refused."""
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+@pytest.fixture
+def silent_port():
+    """A port that takes a connection and never answers it."""
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen()
+        yield sock.getsockname()[1]
+
+
+@pytest.mark.usefixtures("no_proxy_in_the_environment")
+class TestWhyItDidNotAnswer:
+    """On a real connection, not a fake one: the reason is in what the
+    operating system said, which httpx wraps as "All connection attempts
+    failed". A station's log has to carry the reason itself, or nobody can
+    tell a firewall from a proxy from an archiver that is down (OPHMI-58)."""
+
+    async def test_a_refused_connection_says_so_and_where(self, refusing_port):
+        archiver = CpvaArchiver(f"http://127.0.0.1:{refusing_port}/archive-access/api/1.0")
+
+        with pytest.raises(ArchiverUnavailable) as raised:
+            await archiver.samples("L4-OPCPA:Temp", T0, T0 + 1)
+
+        said = str(raised.value)
+        assert f"{os.strerror(errno.ECONNREFUSED)} (127.0.0.1:{refusing_port})" in said
+        assert "All connection attempts failed" not in said
+
+    async def test_one_that_takes_the_question_and_never_answers_says_how_long_it_waited(
+        self, silent_port
+    ):
+        archiver = CpvaArchiver(
+            f"http://127.0.0.1:{silent_port}/archive-access/api/1.0", timeout=0.2
+        )
+
+        with pytest.raises(ArchiverUnavailable, match=r"did not answer: no answer within 0\.2 s$"):
+            await archiver.samples("L4-OPCPA:Temp", T0, T0 + 1)
+
+    async def test_through_a_proxy_the_environment_names_it_says_so(
+        self, monkeypatch, refusing_port
+    ):
+        """`docker run` copies the Docker client's proxy settings into every
+        container, where the host's own `curl` never sees them. A proxy's
+        address may carry a password, which is never repeated."""
+        proxy = f"http://someone:secret@127.0.0.1:{refusing_port}"
+        monkeypatch.setenv("http_proxy", proxy)
+        monkeypatch.setenv("HTTP_PROXY", proxy)
+        archiver = CpvaArchiver(URL)
+
+        with pytest.raises(ArchiverUnavailable) as raised:
+            await archiver.samples("L4-OPCPA:Temp", T0, T0 + 1)
+
+        said = str(raised.value)
+        assert said.endswith(
+            f"{os.strerror(errno.ECONNREFUSED)} (127.0.0.1:{refusing_port}), "
+            f"through the proxy http://127.0.0.1:{refusing_port} set in the environment"
+        )
+        assert "secret" not in said
+
+    async def test_a_name_that_does_not_resolve_says_so(self, monkeypatch):
+        """An archiver named by its host name, as a zone may name it. The
+        lookup fails as the operating system's resolver fails it."""
+
+        def unknown(host, *args, **kwargs):
+            raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+
+        monkeypatch.setattr(socket, "getaddrinfo", unknown)
+        archiver = CpvaArchiver(URL)
+
+        with pytest.raises(ArchiverUnavailable) as raised:
+            await archiver.samples("L4-OPCPA:Temp", T0, T0 + 1)
+
+        assert str(raised.value).endswith(
+            "did not answer: its name does not resolve (Name or service not known)"
+        )
+
+    async def test_monitor_says_the_same(self, refusing_port):
+        """`/monitor`'s Archiver line: the first place to look."""
+        archiver = CpvaArchiver(f"http://127.0.0.1:{refusing_port}/archive-access/api/1.0")
+
+        health = await archiver.health()
+
+        assert health.detail == (
+            f"not answering: {os.strerror(errno.ECONNREFUSED)} (127.0.0.1:{refusing_port})"
+        )
 
 
 

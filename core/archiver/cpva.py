@@ -14,9 +14,13 @@ in seconds.
 
 from __future__ import annotations
 
+import os
+import re
+import socket
 import time
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
+from urllib.request import getproxies, proxy_bypass_environment
 
 import httpx
 
@@ -58,6 +62,10 @@ class CpvaArchiver:
     ):
         self.url = archive_access_url(url)
         self._http = httpx.AsyncClient(timeout=timeout, transport=transport)
+        #: The web proxy httpx sends every request through, from the
+        #: environment, or None. Only for saying so when it fails: httpx
+        #: ignores the environment when given a transport.
+        self._proxy = _environment_proxy(self.url) if transport is None else None
         #: How long one answer to `health()` stands.
         self._health_seconds = health_seconds
         self._health: tuple[float, ArchiverHealth] | None = None
@@ -82,7 +90,9 @@ class CpvaArchiver:
                 params=params,
             )
         except httpx.HTTPError as exc:
-            raise ArchiverUnavailable(f"archiver at {self.url} did not answer: {exc}") from exc
+            raise ArchiverUnavailable(
+                f"archiver at {self.url} did not answer: {_reason(exc, self._http.timeout, self._proxy)}"
+            ) from exc
         if response.status_code == 404:
             raise NotArchived(f"{pv} is not archived by {self.url}")
         if response.status_code != 200:
@@ -99,18 +109,100 @@ class CpvaArchiver:
         if self._health is not None and now - self._health[0] < self._health_seconds:
             return self._health[1]
         try:
-            response = await self._http.get(f"{self.url}/archive/", timeout=2.0)
+            response = await self._http.get(f"{self.url}/archive/", timeout=_HEALTH_TIMEOUT)
             response.raise_for_status()
             took = time.monotonic() - now
             health = ArchiverHealth(ok=True, detail=f"answering in {took * 1000:.0f} ms")
         except httpx.HTTPError as exc:
-            health = ArchiverHealth(ok=False, detail=f"not answering: {exc}")
+            health = ArchiverHealth(
+                ok=False, detail=f"not answering: {_reason(exc, _HEALTH_TIMEOUT, self._proxy)}"
+            )
         self._health = (now, health)
         return health
 
     async def aclose(self) -> None:
         """Close the connection pool; at shutdown."""
         await self._http.aclose()
+
+
+#: Seconds `health()` waits: `/monitor` asks on its heartbeat, and a page
+#: should not wait out a whole request's timeout to say the archiver is down.
+_HEALTH_TIMEOUT = 2.0
+
+
+def _reason(exc: httpx.HTTPError, timeout: httpx.Timeout | float, proxy: str | None) -> str:
+    """`_failure`, and the proxy it went through when the environment names
+    one: what the host's own `curl` may not see."""
+    reason = _failure(exc, timeout)
+    if proxy:
+        reason += f", through the proxy {proxy} set in the environment"
+    return reason
+
+
+def _failure(exc: httpx.HTTPError, timeout: httpx.Timeout | float) -> str:
+    """Why a request got no answer, in the operating system's words and with
+    the address it was trying: "Connection refused (10.80.116.65:8080)", or
+    how long it waited: "no answer within 10 s".
+
+    httpx says "All connection attempts failed" whatever happened, and nothing
+    at all for a timeout, and the station's log is where someone reads it: a
+    firewall, a proxy and an archiver that is down must not look the same
+    there.
+    """
+    if isinstance(exc, httpx.TimeoutException):
+        waited = httpx.Timeout(timeout)
+        if isinstance(exc, httpx.ConnectTimeout):
+            return f"no connection within {waited.connect:g} s"
+        if isinstance(exc, httpx.WriteTimeout):
+            return f"could not send the question within {waited.write:g} s"
+        if isinstance(exc, httpx.PoolTimeout):
+            return f"no free connection within {waited.pool:g} s"
+        return f"no answer within {waited.read:g} s"
+    failed = _os_error(exc)
+    if failed is None:
+        return str(exc) or type(exc).__name__
+    # The resolver's codes are not errnos: os.strerror would misread them.
+    if isinstance(failed, socket.gaierror):
+        return f"its name does not resolve ({failed.strerror})"
+    # asyncio words it "Connect call failed ('10.80.116.65', 8080)", which
+    # names the address but not the reason; the errno has the reason.
+    address = _ADDRESS.search(str(failed))
+    where = f" ({address['host']}:{address['port']})" if address else ""
+    return f"{os.strerror(failed.errno)}{where}"
+
+
+#: The address in asyncio's "Connect call failed ('10.80.116.65', 8080)".
+_ADDRESS = re.compile(r"\('(?P<host>[^']*)', (?P<port>\d+)")
+
+
+def _os_error(exc: BaseException) -> OSError | None:
+    """The first error under `exc` that carries an errno: what the operating
+    system said. Several addresses tried make a group of them; the first
+    stands for all."""
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, OSError) and exc.errno:
+            return exc
+        if isinstance(exc, BaseExceptionGroup):
+            exc = exc.exceptions[0]
+            continue
+        exc = exc.__cause__ or exc.__context__
+    return None
+
+
+def _environment_proxy(url: str) -> str | None:
+    """The web proxy the environment names for `url`, as httpx picks it
+    (`HTTP_PROXY`, `HTTPS_PROXY` or `ALL_PROXY`, less `NO_PROXY`), without
+    any user name or password it carries: it goes into a log."""
+    parts = urlsplit(url)
+    proxies = getproxies()
+    proxy = proxies.get(parts.scheme) or proxies.get("all")
+    if not proxy or proxy_bypass_environment(parts.hostname or "", proxies):
+        return None
+    named = urlsplit(proxy if "://" in proxy else f"http://{proxy}")
+    port = f":{named.port}" if named.port else ""
+    return f"{named.scheme}://{named.hostname}{port}"
 
 
 #: The protocol's severity levels, as the EPICS severity codes `PvSample` uses.
